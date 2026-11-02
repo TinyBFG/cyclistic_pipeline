@@ -20,8 +20,10 @@ cyclistic_case_study/
 │   ├── sample/       # Small sample data for tests and examples
 │   └── staging/      # Temporary download/extraction workspace
 ├── docs/
+│   ├── bi_export_guide.md
 │   ├── cleaning_methodology.md
-│   └── final_case_study.md
+│   ├── final_case_study.md
+│   └── performance_baseline.md
 ├── outputs/
 │   ├── charts/       # Exported PNG visualizations
 │   ├── tables/       # Exported CSV summary tables
@@ -73,7 +75,18 @@ The script creates:
 - the active raw snapshot in `data/raw/`
 - `data/processed/cyclistic_cleaned.csv`
 - summary tables in `outputs/tables/`
+- the BI-ready `outputs/tables/ride_activity_summary.csv`
 - chart images in `outputs/charts/`
+
+## BI-Ready Export
+
+`outputs/tables/ride_activity_summary.csv` provides a shared, compact analytical
+table for Power BI and Tableau Public. It supports monthly, weekday, hourly, rider,
+and bike-type filtering while preserving the totals needed to calculate a correctly
+weighted average ride duration.
+
+See [`docs/bi_export_guide.md`](docs/bi_export_guide.md) for the grain, schema,
+sorting fields, weighted-average formulas, reconciliation checks, and limitations.
 
 ## Performance Benchmarking
 
@@ -128,6 +141,7 @@ The project produces:
 - a data source description
 - an automated rolling 12-month raw-data snapshot
 - documented cleaning and manipulation steps
+- a reconciled BI-ready activity summary for Power BI or Tableau Public
 - summary tables comparing casual riders and members
 - polished charts for key usage patterns
 - a concise final case study document
@@ -135,4 +149,6 @@ The project produces:
 
 ## Notes
 
-This version focuses on a local, single-command Cyclistic pipeline. It automatically maintains the latest 12 months of official Divvy data, but it does not include scheduling, cloud deployment, or Tableau/Power BI dashboard integration yet.
+This version focuses on a local, single-command Cyclistic pipeline. It automatically
+maintains the latest 12 months of official Divvy data and produces a shared BI-ready
+CSV, but it does not include scheduling, cloud deployment, or dashboard files.
