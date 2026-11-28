@@ -25,6 +25,16 @@ def summarize_ride_activity(dataframe: pd.DataFrame) -> pd.DataFrame:
     )
     day_numbers = {day: number for number, day in enumerate(DAY_ORDER, start=1)}
     summary["day_of_week_number"] = summary["day_of_week"].map(day_numbers)
+    valid_hours = summary["hour"].between(0, 23) & summary["hour"].mod(1).eq(0)
+    if (
+        summary[group_columns].isna().any().any()
+        or summary["day_of_week_number"].isna().any()
+        or not valid_hours.all()
+        or not summary["year_month"].str.fullmatch(r"\d{4}-(0[1-9]|1[0-2])").all()
+        or not summary["member_casual"].isin(["member", "casual"]).all()
+    ):
+        raise ValueError("Ride activity summary contains an invalid grouping key.")
+    summary["hour"] = summary["hour"].astype("int64")
 
     output_columns = [
         "year_month",

@@ -82,7 +82,7 @@ def test_ride_activity_summary_uses_approved_grain_metrics_and_sort_order():
                 "Tuesday",
                 "Sunday",
             ],
-            "hour": [8, 8, 8, 9, 23],
+            "hour": [8.0, 8.0, 8.0, 9.0, 23.0],
             "member_casual": [
                 "member",
                 "member",
