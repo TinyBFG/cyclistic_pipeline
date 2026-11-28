@@ -44,6 +44,9 @@ cyclistic_case_study/
 
 ## Data Source
 
+See [data sources and licensing](docs/data_sources.md) for attribution and
+the terms governing the trip history.
+
 The project uses the official Divvy trip-data source:
 
 https://divvy-tripdata.s3.amazonaws.com/index.html
