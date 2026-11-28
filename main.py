@@ -13,7 +13,7 @@ from src.download_data import (
     refresh_raw_data_snapshot,
     select_latest_datasets,
 )
-from src.load_data import find_csv_files, load_trip_files
+from src.load_data import PIPELINE_INPUT_COLUMNS, find_csv_files, load_trip_files
 from src.performance import (
     PeakMemoryMonitor,
     PerformanceMetrics,
@@ -192,12 +192,14 @@ def _run_pipeline(
         stage = "loading raw trip data"
         print("Loading raw trip data...")
         with measure_stage(stage, timings, enabled=measure_performance):
-            raw_trips = load_trip_files(csv_files)
+            raw_trips = load_trip_files(csv_files, columns=PIPELINE_INPUT_COLUMNS)
+            raw_row_count = len(raw_trips)
 
         stage = "cleaning and preparing trip data"
         print("Cleaning and preparing trip data...")
         with measure_stage(stage, timings, enabled=measure_performance):
             cleaned_trips = clean_trip_data(raw_trips)
+            del raw_trips
 
         stage = "validating cleaned data"
         print("Validating cleaned data...")
@@ -230,7 +232,6 @@ def _run_pipeline(
         print(f"Pipeline failed while {stage}: {error}")
         raise
 
-    raw_row_count = len(raw_trips)
     cleaned_row_count = len(cleaned_trips)
 
     print("Pipeline completed successfully.")

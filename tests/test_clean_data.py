@@ -1,6 +1,8 @@
 import pandas as pd
+from pandas.testing import assert_frame_equal
 
 from src.clean_data import add_analysis_fields, clean_trip_data
+from src.load_data import load_trip_files
 
 
 def test_ride_length_calculation():
@@ -103,3 +105,35 @@ def test_missing_required_values_are_removed():
 
     assert len(result) == 1
     assert result.loc[0, "ride_id"] == "valid"
+
+
+def test_first_valid_duplicate_is_retained_across_source_files(tmp_path):
+    first_month = tmp_path / "202512-divvy-tripdata.csv"
+    second_month = tmp_path / "202601-divvy-tripdata.csv"
+    columns = ["ride_id", "rideable_type", "started_at", "ended_at", "member_casual"]
+    pd.DataFrame(
+        [
+            ["recover", "classic_bike", "2025-12-31 10:00:00", "bad", "casual"],
+            ["prefer", "classic_bike", "2025-12-31 10:00:00", "2025-12-31 11:00:00", "casual"],
+        ],
+        columns=columns,
+    ).to_csv(first_month, index=False)
+    pd.DataFrame(
+        [
+            ["prefer", "electric_bike", "2026-01-01 10:00:00", "2026-01-01 10:10:00", "member"],
+            ["recover", "electric_bike", "2026-01-01 10:00:00", "2026-01-02 10:00:00", "member"],
+            ["over", "electric_bike", "2026-01-01 10:00:00", "2026-01-02 10:00:01", "member"],
+        ],
+        columns=columns,
+    ).assign(start_station_name=None).to_csv(second_month, index=False)
+    raw = load_trip_files([first_month, second_month])
+    original = raw.copy()
+
+    cleaned = clean_trip_data(raw)
+
+    assert_frame_equal(raw, original)
+    assert cleaned["ride_id"].tolist() == ["prefer", "recover"]
+    assert cleaned["year_month"].tolist() == ["2025-12", "2026-01"]
+    assert cleaned["member_casual"].tolist() == ["casual", "member"]
+    assert cleaned["ride_length"].tolist() == [60.0, 1440.0]
+    assert cleaned["start_station_name"].isna().all()
