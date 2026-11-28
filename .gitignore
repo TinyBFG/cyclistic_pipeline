@@ -17,5 +17,11 @@ Thumbs.db
 /data/raw/
 /data/processed/
 
+# Private sprint and local session records
+/docs/private/
+
+# Generated BI export
+/outputs/tables/ride_activity_summary.csv
+
 # Temporary pytest directories
 /.pytest_tmp_*/
