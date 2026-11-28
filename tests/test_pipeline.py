@@ -123,6 +123,55 @@ def test_locked_workspace_rejects_second_run_and_releases_lock(tmp_path):
         pass
 
 
+def test_refresh_check_and_repeat_skip_acquisition_and_rebuild(tmp_path, monkeypatch, caplog):
+    datasets = mock_current_raw_snapshot(monkeypatch, ["2023-01"])
+    publish_fixture_snapshot(tmp_path, datasets, valid_trip_rows())
+    caplog.set_level("INFO", logger="cyclistic.pipeline")
+
+    def unexpected_acquisition(*args):
+        pytest.fail("A verified snapshot must be reused.")
+
+    monkeypatch.setattr(main, "acquire_missing_datasets", unexpected_acquisition)
+    output = tmp_path / "outputs" / "tables" / "ride_activity_summary.csv"
+    main.main(output_root=tmp_path, refresh_mode="check")
+    assert not output.exists()
+    assert "Refresh required" in caplog.messages
+
+    main.main(output_root=tmp_path, refresh_mode="run")
+    expected_output = output.read_bytes()
+
+    def unexpected_load(*args, **kwargs):
+        pytest.fail("A verified refresh must skip trip loading.")
+
+    with monkeypatch.context() as check:
+        check.setattr(main, "load_trip_files", unexpected_load)
+        main.main(output_root=tmp_path, refresh_mode="run")
+    assert output.read_bytes() == expected_output
+    assert "Refresh is current" in caplog.messages
+
+    output.write_bytes(b"damaged\n")
+    main.main(output_root=tmp_path, refresh_mode="run")
+    assert output.read_bytes() == expected_output
+
+
+def test_failed_refresh_without_receipt_is_retried(tmp_path, monkeypatch):
+    datasets = mock_current_raw_snapshot(monkeypatch, ["2023-01"])
+    publish_fixture_snapshot(tmp_path, datasets, valid_trip_rows())
+    receipt = tmp_path / "data" / "staging" / "refresh_receipt.sha256"
+
+    def fail_validation(cleaned):
+        raise ValueError("deliberate validation failure")
+
+    with monkeypatch.context() as failure:
+        failure.setattr(main, "create_all_summary_tables", fail_validation)
+        with pytest.raises(ValueError, match="deliberate validation failure"):
+            main.main(output_root=tmp_path, refresh_mode="run")
+    assert not receipt.exists()
+
+    main.main(output_root=tmp_path, refresh_mode="run")
+    assert receipt.is_file()
+
+
 def publish_fixture_snapshot(tmp_path, datasets, rows):
     staging_folder = tmp_path / "data" / "staging"
     raw_folder = tmp_path / "data" / "raw"

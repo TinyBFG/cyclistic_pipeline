@@ -1,12 +1,16 @@
 import argparse
 import logging
+from hashlib import file_digest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Literal
 
 from src.analyze_data import create_all_summary_tables, save_summary_tables
 from src.clean_data import clean_trip_data
 from src.download_data import (
     DivvyDataset,
+    SNAPSHOT_MANIFEST,
+    SnapshotComparison,
     acquire_missing_datasets,
     compare_local_snapshot,
     fetch_available_datasets,
@@ -28,6 +32,7 @@ from src.utils import ensure_project_folders, lock_pipeline_run
 PROJECT_ROOT = Path(__file__).resolve().parent
 logger = logging.getLogger("cyclistic.pipeline")
 RAW_DATASET_COUNT = 12
+RefreshMode = Literal["run", "check"]
 ANALYTICAL_COLUMNS = {
     "ride_id",
     "rideable_type",
@@ -52,10 +57,25 @@ def parse_arguments(arguments: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Report stage timings, total runtime, and sampled peak memory.",
     )
-    parser.add_argument(
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument(
         "--cached-snapshot",
         type=Path,
         help="Read the monthly CSVs in this directory without checking the Divvy source.",
+    )
+    inputs.add_argument(
+        "--refresh-if-changed",
+        dest="refresh_mode",
+        action="store_const",
+        const="run",
+        help="Refresh the managed snapshot and exports when their source or BI output changed.",
+    )
+    inputs.add_argument(
+        "--check-refresh",
+        dest="refresh_mode",
+        action="store_const",
+        const="check",
+        help="Check refresh eligibility without downloading or rebuilding exports.",
     )
     parser.add_argument(
         "--output-root",
@@ -73,9 +93,10 @@ def format_month_window(required_datasets: list[DivvyDataset]) -> str:
     return f"{required_datasets[0].month} to {required_datasets[-1].month}"
 
 
-def ensure_latest_raw_snapshot(paths: dict[str, Path]) -> list[Path]:
-    """Ensure data/raw contains the latest rolling Divvy raw-data snapshot."""
-    recover_raw_data_snapshot(paths["raw_data"], paths["staging_data"])
+def inspect_source_snapshot(
+    raw_data: Path,
+) -> tuple[list[DivvyDataset], SnapshotComparison]:
+    """List the current source window and compare it with the local snapshot."""
     logger.info("Checking Divvy data source")
     available_datasets = fetch_available_datasets()
     required_datasets = select_latest_datasets(
@@ -93,16 +114,32 @@ def ensure_latest_raw_snapshot(paths: dict[str, Path]) -> list[Path]:
 
     logger.info("Required source window: %s", format_month_window(required_datasets))
 
-    comparison = compare_local_snapshot(
-        required_datasets, paths["raw_data"], verify_provenance=True
+    return required_datasets, compare_local_snapshot(
+        required_datasets, raw_data, verify_provenance=True
     )
-    snapshot_is_current = (
+
+
+def snapshot_is_current(comparison: SnapshotComparison) -> bool:
+    return (
         not comparison.missing_datasets
         and not comparison.obsolete_files
         and not comparison.unrecognized_files
     )
 
-    if snapshot_is_current:
+
+def ensure_latest_raw_snapshot(paths: dict[str, Path]) -> list[Path]:
+    """Ensure data/raw contains the latest rolling Divvy raw-data snapshot."""
+    recover_raw_data_snapshot(paths["raw_data"], paths["staging_data"])
+    required_datasets, comparison = inspect_source_snapshot(paths["raw_data"])
+    return update_raw_snapshot(paths, required_datasets, comparison)
+
+
+def update_raw_snapshot(
+    paths: dict[str, Path],
+    required_datasets: list[DivvyDataset],
+    comparison: SnapshotComparison,
+) -> list[Path]:
+    if snapshot_is_current(comparison):
         logger.info("Local raw-data snapshot is current")
         return find_csv_files(paths["raw_data"])
 
@@ -130,6 +167,28 @@ def ensure_latest_raw_snapshot(paths: dict[str, Path]) -> list[Path]:
     return refreshed_files
 
 
+def refresh_fingerprint(paths: dict[str, Path]) -> str | None:
+    """Bind the last successful refresh to its source manifest and BI export."""
+    files = (
+        paths["raw_data"] / SNAPSHOT_MANIFEST,
+        paths["tables"] / "ride_activity_summary.csv",
+    )
+    hashes = []
+    try:
+        for path in files:
+            with path.open("rb") as stream:
+                hashes.append(file_digest(stream, "sha256").hexdigest())
+    except FileNotFoundError:
+        return None
+    return "\n".join(hashes) + "\n"
+
+
+def refresh_is_published(paths: dict[str, Path], receipt: Path) -> bool:
+    if not receipt.is_file():
+        return False
+    return refresh_fingerprint(paths) == receipt.read_text(encoding="utf-8")
+
+
 def validate_processed_data(dataframe) -> None:
     """Check that cleaned data is ready for analysis and export."""
     if dataframe.empty:
@@ -153,6 +212,7 @@ def _run_pipeline(
     timings: dict[str, float],
     cached_snapshot: Path | None = None,
     output_root: Path | None = None,
+    refresh_mode: RefreshMode | None = None,
 ) -> None:
     """Run the pipeline stages and record optional stage timings."""
     stage = "starting"
@@ -163,11 +223,27 @@ def _run_pipeline(
         with measure_stage(stage, timings, enabled=measure_performance):
             paths = ensure_project_folders(output_root or PROJECT_ROOT)
 
+        receipt = paths["staging_data"] / "refresh_receipt.sha256"
         stage = "refreshing raw data snapshot"
         if cached_snapshot is not None:
             stage = "selecting cached raw data snapshot"
         with measure_stage(stage, timings, enabled=measure_performance):
-            if cached_snapshot is None:
+            if refresh_mode is not None:
+                if refresh_mode == "check" and any(
+                    (paths["staging_data"] / name).exists()
+                    for name in ("raw_snapshot_backup_ready", "raw_snapshot_backup")
+                ):
+                    logger.info("Refresh required: pending snapshot recovery")
+                    return
+                if refresh_mode == "run":
+                    recover_raw_data_snapshot(paths["raw_data"], paths["staging_data"])
+                required_datasets, comparison = inspect_source_snapshot(paths["raw_data"])
+                current = snapshot_is_current(comparison) and refresh_is_published(paths, receipt)
+                logger.info("Refresh %s", "is current" if current else "required")
+                if current or refresh_mode == "check":
+                    return
+                csv_files = update_raw_snapshot(paths, required_datasets, comparison)
+            elif cached_snapshot is None:
                 csv_files = ensure_latest_raw_snapshot(paths)
             else:
                 csv_files = find_csv_files(cached_snapshot)
@@ -183,6 +259,8 @@ def _run_pipeline(
                 "The raw-data snapshot refresh did not produce input files."
             )
 
+        if cached_snapshot is None:
+            receipt.unlink(missing_ok=True)
         stage = "loading raw trip data"
         logger.info("Loading raw trip data")
         with measure_stage(stage, timings, enabled=measure_performance):
@@ -227,6 +305,14 @@ def _run_pipeline(
 
             create_all_charts(summary_tables, paths["charts"])
 
+        if cached_snapshot is None:
+            stage = "recording the completed refresh"
+            fingerprint = refresh_fingerprint(paths)
+            if fingerprint is not None:
+                partial_receipt = receipt.with_suffix(".part")
+                partial_receipt.write_text(fingerprint, encoding="utf-8")
+                partial_receipt.replace(receipt)
+
     except Exception as error:
         logger.error("Pipeline failed while %s: %s", stage, error)
         raise
@@ -245,8 +331,11 @@ def main(
     *,
     cached_snapshot: Path | None = None,
     output_root: Path | None = None,
+    refresh_mode: RefreshMode | None = None,
 ) -> PerformanceMetrics:
     """Run the workflow and return any requested performance measurements."""
+    if cached_snapshot is not None and refresh_mode is not None:
+        raise ValueError("Cached snapshot and refresh modes are mutually exclusive.")
     timings: dict[str, float] = {}
     total_runtime: dict[str, float] = {}
     memory_monitor = PeakMemoryMonitor(enabled=measure_performance)
@@ -257,7 +346,7 @@ def main(
             total_runtime,
             enabled=measure_performance,
         ):
-            _run_pipeline(measure_performance, timings, cached_snapshot, output_root)
+            _run_pipeline(measure_performance, timings, cached_snapshot, output_root, refresh_mode)
 
     sampled_peak_rss_bytes = (
         memory_monitor.peak_rss_bytes if measure_performance else None
@@ -282,4 +371,5 @@ if __name__ == "__main__":
         measure_performance=command_line_arguments.measure_performance,
         cached_snapshot=command_line_arguments.cached_snapshot,
         output_root=command_line_arguments.output_root,
+        refresh_mode=command_line_arguments.refresh_mode,
     )
