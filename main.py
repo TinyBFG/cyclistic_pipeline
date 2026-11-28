@@ -1,5 +1,6 @@
 import argparse
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from src.analyze_data import create_all_summary_tables, save_summary_tables
 from src.clean_data import clean_trip_data
@@ -20,7 +21,7 @@ from src.performance import (
     format_performance_report,
     measure_stage,
 )
-from src.utils import ensure_project_folders
+from src.utils import ensure_project_folders, lock_pipeline_run
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -119,17 +120,15 @@ def ensure_latest_raw_snapshot(paths: dict[str, Path]) -> list[Path]:
             "after validation."
         )
 
-    acquired_files = acquire_missing_datasets(
-        comparison.missing_datasets,
-        paths["staging_data"],
-    )
-    refreshed_files = refresh_raw_data_snapshot(
-        required_datasets,
-        comparison,
-        acquired_files,
-        paths["raw_data"],
-        paths["staging_data"],
-    )
+    with TemporaryDirectory(dir=paths["staging_data"], prefix="acquire-") as acquisition:
+        acquired_files = acquire_missing_datasets(comparison.missing_datasets, Path(acquisition))
+        refreshed_files = refresh_raw_data_snapshot(
+            required_datasets,
+            comparison,
+            acquired_files,
+            paths["raw_data"],
+            paths["staging_data"],
+        )
     print("Raw-data snapshot updated successfully.")
     return refreshed_files
 
@@ -147,10 +146,8 @@ def validate_processed_data(dataframe) -> None:
     if dataframe["started_at"].isna().any() or dataframe["ended_at"].isna().any():
         raise ValueError("Cleaned dataset still contains invalid start or end times.")
 
-    invalid_duration_rows = dataframe[
-        (dataframe["ride_length"] <= 0) | (dataframe["ride_length"] > 24 * 60)
-    ]
-    if not invalid_duration_rows.empty:
+    valid_durations = dataframe["ride_length"].between(0, 24 * 60, inclusive="right")
+    if not valid_durations.fillna(False).all():
         raise ValueError("Cleaned dataset still contains invalid ride durations.")
 
 
@@ -206,16 +203,21 @@ def _run_pipeline(
         with measure_stage(stage, timings, enabled=measure_performance):
             validate_processed_data(cleaned_trips)
 
-        stage = "exporting cleaned data"
-        print("Exporting cleaned data...")
-        cleaned_path = paths["processed_data"] / "cyclistic_cleaned.csv"
-        with measure_stage(stage, timings, enabled=measure_performance):
-            cleaned_trips.to_csv(cleaned_path, index=False)
-
         stage = "creating summary tables"
         print("Creating summary tables...")
         with measure_stage(stage, timings, enabled=measure_performance):
             summary_tables = create_all_summary_tables(cleaned_trips)
+
+        stage = "exporting cleaned data"
+        print("Exporting cleaned data...")
+        cleaned_path = paths["processed_data"] / "cyclistic_cleaned.csv"
+        partial_export = cleaned_path.with_suffix(".csv.part")
+        with measure_stage(stage, timings, enabled=measure_performance):
+            try:
+                cleaned_trips.to_csv(partial_export, index=False)
+                partial_export.replace(cleaned_path)
+            finally:
+                partial_export.unlink(missing_ok=True)
 
         stage = "saving summary tables"
         with measure_stage(stage, timings, enabled=measure_performance):
@@ -255,7 +257,7 @@ def main(
     total_runtime: dict[str, float] = {}
     memory_monitor = PeakMemoryMonitor(enabled=measure_performance)
 
-    with memory_monitor:
+    with lock_pipeline_run(output_root or PROJECT_ROOT), memory_monitor:
         with measure_stage(
             "pipeline",
             total_runtime,

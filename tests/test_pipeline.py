@@ -86,12 +86,40 @@ def test_cached_snapshot_runs_offline_in_separate_output_root(tmp_path, monkeypa
     assert (output_root / "outputs" / "tables" / "ride_activity_summary.csv").is_file()
 
 
+def test_failed_bi_validation_preserves_previous_cleaned_export(tmp_path, monkeypatch):
+    snapshot = tmp_path / "inputs"
+    snapshot.mkdir()
+    write_trip_csv(snapshot / "202301-divvy-tripdata.csv", valid_trip_rows())
+    processed = tmp_path / "data" / "processed"
+    processed.mkdir(parents=True)
+    previous = processed / "cyclistic_cleaned.csv"
+    previous.write_bytes(b"previous export\n")
+    monkeypatch.setattr(main, "RAW_DATASET_COUNT", 1)
+
+    def fail_validation(cleaned):
+        raise ValueError("BI totals disagree")
+
+    monkeypatch.setattr(main, "create_all_summary_tables", fail_validation)
+    with pytest.raises(ValueError, match="BI totals disagree"):
+        main.main(cached_snapshot=snapshot, output_root=tmp_path)
+
+    assert previous.read_bytes() == b"previous export\n"
+
+
 def mock_current_raw_snapshot(monkeypatch, months: list[str]) -> list[DivvyDataset]:
     datasets = [make_dataset(month) for month in months]
 
     monkeypatch.setattr(main, "RAW_DATASET_COUNT", len(datasets))
     monkeypatch.setattr(main, "fetch_available_datasets", lambda: datasets)
     return datasets
+
+
+def test_locked_workspace_rejects_second_run_and_releases_lock(tmp_path):
+    with main.lock_pipeline_run(tmp_path):
+        with pytest.raises(RuntimeError, match="Could not lock pipeline workspace"):
+            main.main(output_root=tmp_path)
+    with main.lock_pipeline_run(tmp_path):
+        pass
 
 
 def publish_fixture_snapshot(tmp_path, datasets, rows):
