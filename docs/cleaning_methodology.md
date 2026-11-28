@@ -14,30 +14,33 @@ Each file must include the columns needed for the case study:
 - `rideable_type`
 - `started_at`
 - `ended_at`
-- `start_station_name`
-- `end_station_name`
 - `member_casual`
 
 If a file is missing one of these columns, the project stops and reports the missing column.
+Station names are optional.
+Ride IDs are read as text, which preserves leading zeroes.
 
-## 3. Remove Duplicate Rides
+## 3. Convert Date and Time Fields
 
-Duplicate rows with the same `ride_id` are removed. Each ride should appear only once in the final analysis dataset.
+The `started_at` and `ended_at` columns are parsed as ISO 8601, including
+mixed whole-second and fractional-second values. Rows with unparseable date or
+time values are removed because duration and time-based analysis depend on them.
 
-## 4. Convert Date and Time Fields
+Divvy timestamps are treated as local wall-clock times. Elapsed minutes use
+timestamp subtraction as supplied, so trips crossing a daylight-saving
+transition can have inaccurate elapsed durations.
 
-The `started_at` and `ended_at` columns are converted into datetime values. Rows with invalid date or time values are removed because ride duration and time-based analysis depend on these fields.
+## 4. Create Analysis Fields
 
-## 5. Create Analysis Fields
-
-The project creates four fields required for analysis:
+The project derives:
 
 - `ride_length`: ride duration in minutes
 - `day_of_week`: weekday name from the start time
+- `year_month`: ride-start month in `YYYY-MM` format
 - `month`: month name from the start time
 - `hour`: hour of day from the start time
 
-## 6. Remove Invalid Rides
+## 5. Remove Invalid Rides
 
 The project removes rows when:
 
@@ -46,7 +49,14 @@ The project removes rows when:
 - `ride_length` is zero or negative
 - `ride_length` is longer than 24 hours
 
-These rules remove records that are incomplete, malformed, or unlikely to represent normal customer rides.
+The cutoff includes rides lasting exactly 24 hours. A nonmissing bike type is
+required. Its source label is preserved, including new bike-type values.
+
+## 6. Deduplicate Eligible Rides
+
+After filtering, retain the first eligible row for each `ride_id` across the
+combined files. The production loader orders files by filename and preserves
+row order within each file. An ineligible copy cannot displace a valid copy.
 
 ## 7. Preserve Station Fields for Station Analysis
 

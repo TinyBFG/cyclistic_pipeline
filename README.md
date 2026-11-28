@@ -8,7 +8,17 @@ How do annual members and casual riders use Cyclistic bikes differently?
 
 ## Project Purpose
 
-The goal is to analyze 12 months of Cyclistic/Divvy trip data, compare usage patterns between annual members and casual riders, and produce clear findings and recommendations for converting casual riders into annual members.
+The pipeline compares annual member and casual ride activity across the
+12 most recently published months. It prepares validated descriptive
+evidence for the analyst's membership-conversion work.
+
+The stack is Python, pandas, Matplotlib, and pytest. The pipeline validates
+source files before replacing the local snapshot, deduplicates eligible rides
+across months, and reconciles BI counts and duration against cleaned rides.
+On a fixed 480,000-row benchmark, median sampled peak memory fell 30.2%.
+[Architecture](docs/architecture.md) ·
+[Benchmark methodology](docs/performance_optimization.md) ·
+[Data dictionary](docs/data_dictionary.md)
 
 ## Folder Structure
 
@@ -44,28 +54,42 @@ cyclistic_case_study/
 
 ## Data Source
 
+See [data sources and licensing](docs/data_sources.md) for attribution and
+the terms governing the trip history.
+
 The project uses the official Divvy trip-data source:
 
 https://divvy-tripdata.s3.amazonaws.com/index.html
 
 When `python main.py` runs, the pipeline checks the official source, identifies the most recent 12 published monthly datasets, and compares those months against the local files in `data/raw/`.
 
-If the local raw-data snapshot is already current, no files are downloaded. If one or more months are missing, the pipeline downloads only the missing ZIP files, extracts the CSVs, validates the required columns, and safely refreshes `data/raw/`.
+The window uses the 12 most recent distinct months actually published. A missing
+calendar month is skipped in favor of the next older published month. The
+pipeline stops if the source lists fewer than 12 distinct months.
+
+The snapshot manifest records the source URL, object size, ETag and modification time,
+plus each extracted CSV's size and SHA-256. A month is reused when its source
+metadata and local contents match. Older snapshots without a manifest require a
+one-time refresh. Downloads are staged and checked before replacement, and the
+previous snapshot can be restored if publishing fails. The pipeline takes an
+exclusive lock on its workspace while it runs.
 
 The `data/raw/` folder is treated as the active rolling 12-month snapshot used for the current analysis. It should not grow into a permanent archive of every historical month.
 
 ## How to Run the Project
 
-1. Install dependencies:
+1. Create an isolated environment. Local verification used Python 3.14.5
+   on Windows. Automated tests use Python 3.14 on Ubuntu.
 
-```bash
-pip install -r requirements.txt
+```powershell
+python -m venv .venv
+./.venv/Scripts/python.exe -m pip install -r requirements.txt
 ```
 
 2. Run the full analysis:
 
-```bash
-python main.py
+```powershell
+./.venv/Scripts/python.exe main.py
 ```
 
 The script automatically prepares the latest raw Divvy data before loading, cleaning, analyzing, and visualizing the trips.
@@ -87,6 +111,9 @@ weighted average ride duration.
 
 See [`docs/bi_export_guide.md`](docs/bi_export_guide.md) for the grain, schema,
 sorting fields, weighted-average formulas, reconciliation checks, and limitations.
+The guide includes Tableau construction instructions. The
+[Power BI setup guide](docs/power_bi_setup.md) describes the local report and
+its Desktop verification.
 
 ## Performance Benchmarking
 
@@ -95,7 +122,7 @@ measurement enabled using:
 
 ```powershell
 $env:MPLBACKEND = "Agg"
-python main.py --measure-performance
+./.venv/Scripts/python.exe main.py --measure-performance
 ```
 
 `MPLBACKEND=Agg` uses Matplotlib's non-interactive chart renderer, allowing chart
@@ -109,11 +136,21 @@ chart files. The pipeline prints a concise report containing:
 Performance measurement does not replace or change the cleaned dataset, summary
 tables, or charts.
 
-For a comparable before-and-after benchmark:
+For a comparable before-and-after benchmark, hold the snapshot fixed and direct
+the outputs to a separate workspace:
+
+```powershell
+Get-ChildItem data/raw -Filter *.csv | Sort-Object Name | Get-FileHash -Algorithm SHA256
+./.venv/Scripts/python.exe main.py --measure-performance --cached-snapshot data/raw --output-root data/staging/benchmark
+```
+
+The cached run skips the source check and reports its monthly inputs. Use a fixed,
+validated snapshot with 12 official monthly CSVs. Run it separately from any
+online refresh targeting its input directory. The output directory can be reused
+across sequential repetitions.
 
 1. Use the same computer and Python environment.
-2. Confirm both runs use the same rolling 12-month window shown in the pipeline
-   output.
+2. Confirm both runs use the same CSV filenames and hashes.
 3. Record the Git commit being measured with `git rev-parse --short HEAD`.
 4. Close resource-heavy applications and keep the computer on the same power
    setting.
@@ -124,11 +161,13 @@ For a comparable before-and-after benchmark:
 Peak memory is sampled periodically, so it is an estimate rather than a guaranteed
 observation of every short-lived memory spike. Benchmark results should remain
 local unless deliberately selected as a documentation artifact.
+See [`docs/performance_optimization.md`](docs/performance_optimization.md) for the
+measured before-and-after comparison.
 
 ## How to Run Tests
 
-```bash
-pytest
+```powershell
+./.venv/Scripts/python.exe -m pytest
 ```
 
 The tests use small sample data and do not require the full Divvy dataset.
@@ -144,11 +183,13 @@ The project produces:
 - a reconciled BI-ready activity summary for Power BI or Tableau Public
 - summary tables comparing casual riders and members
 - polished charts for key usage patterns
-- a concise final case study document
-- top three recommendations
+- a case study template for analyst interpretation and recommendations
 
 ## Notes
 
-This version focuses on a local, single-command Cyclistic pipeline. It automatically
-maintains the latest 12 months of official Divvy data and produces a shared BI-ready
-CSV, but it does not include scheduling, cloud deployment, or dashboard files.
+The local pipeline maintains the latest 12 published months of official Divvy
+data and produces a BI-ready CSV for the dashboard handoff.
+The [local refresh guide](docs/refresh_setup.md) covers eligibility, logs and
+the optional Windows task setup after review.
+The [proposed v1.0.0 release notes](docs/release_notes_v1.0.0.md) summarize changes
+and verification scope.

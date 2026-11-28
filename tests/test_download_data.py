@@ -1,3 +1,5 @@
+from dataclasses import replace
+from io import BytesIO
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -89,6 +91,20 @@ def test_parse_dataset_listing_returns_continuation_token_when_present():
     assert next_token == "next-page"
 
 
+def test_fetch_available_datasets_rejects_repeated_page_token(monkeypatch):
+    truncated = make_s3_listing(["202601-divvy-tripdata.zip"], "repeat")
+    requested = []
+
+    def fetch_page(token):
+        requested.append(token)
+        return truncated
+
+    monkeypatch.setattr(download_data, "fetch_bucket_listing_xml", fetch_page)
+    with pytest.raises(ValueError, match="repeated a listing continuation token"):
+        download_data.fetch_available_datasets()
+    assert requested == [None, "repeat"]
+
+
 def test_select_latest_datasets_returns_newest_months_in_order():
     xml_text = make_s3_listing(
         [
@@ -112,6 +128,16 @@ def test_select_latest_datasets_returns_newest_months_in_order():
 def test_select_latest_datasets_rejects_invalid_count():
     with pytest.raises(ValueError, match="dataset_count"):
         select_latest_datasets([], dataset_count=0)
+
+
+def test_select_latest_datasets_uses_distinct_published_months_across_year_boundary():
+    december = make_dataset("2025-12")
+    february = make_dataset("2026-02")
+    revised_february = replace(february, last_modified="2026-03-05T00:00:00.000Z")
+    assert select_latest_datasets([revised_february, december, february], 2) == [
+        december,
+        revised_february,
+    ]
 
 
 def test_get_month_from_raw_csv_reads_official_monthly_filename(tmp_path):
@@ -218,6 +244,32 @@ def test_extract_dataset_csv_rejects_zip_without_csv(tmp_path):
         extract_dataset_csv(dataset, zip_path, tmp_path)
 
 
+def test_extract_dataset_csv_rejects_ambiguous_members(tmp_path):
+    dataset = make_dataset("2026-01")
+    zip_path = tmp_path / dataset.key
+    with ZipFile(zip_path, "w") as archive:
+        archive.writestr("first.csv", required_header())
+        archive.writestr("second.csv", required_header())
+
+    with pytest.raises(ValueError, match="Multiple CSV files"):
+        extract_dataset_csv(dataset, zip_path, tmp_path)
+    assert not (tmp_path / "202601-divvy-tripdata.csv").exists()
+
+
+def test_download_dataset_zip_discards_short_attempts(tmp_path, monkeypatch):
+    dataset = make_dataset("2026-01")
+    payloads = iter([b"truncated", b"x" * dataset.size])
+    monkeypatch.setattr(
+        download_data, "urlopen", lambda *args, **kwargs: BytesIO(next(payloads))
+    )
+    monkeypatch.setattr(download_data, "sleep", lambda seconds: None)
+
+    zip_path = download_data.download_dataset_zip(dataset, tmp_path)
+
+    assert zip_path.stat().st_size == dataset.size
+    assert list(tmp_path.iterdir()) == [zip_path]
+
+
 def test_validate_downloaded_csv_accepts_required_columns(tmp_path):
     csv_path = tmp_path / "202601-divvy-tripdata.csv"
     csv_path.write_text("ride_id,rideable_type,started_at,ended_at,member_casual\n")
@@ -238,7 +290,7 @@ def test_acquire_dataset_downloads_extracts_validates_and_removes_zip(tmp_path):
     make_zip_file(
         source_zip,
         "inside.csv",
-        "ride_id,rideable_type,started_at,ended_at,member_casual\n",
+        required_header() + "ride,classic_bike,2026-01-01,2026-01-02,member\n",
     )
     dataset = make_dataset("2026-01")
     dataset = DivvyDataset(
@@ -260,9 +312,9 @@ def test_acquire_dataset_downloads_extracts_validates_and_removes_zip(tmp_path):
 def test_acquire_missing_datasets_returns_all_staged_csv_files(tmp_path):
     first_zip = tmp_path / "first.zip"
     second_zip = tmp_path / "second.zip"
-    csv_header = "ride_id,rideable_type,started_at,ended_at,member_casual\n"
-    make_zip_file(first_zip, "first.csv", csv_header)
-    make_zip_file(second_zip, "second.csv", csv_header)
+    csv_contents = required_header() + "ride,classic_bike,2026-01-01,2026-01-02,member\n"
+    make_zip_file(first_zip, "first.csv", csv_contents)
+    make_zip_file(second_zip, "second.csv", csv_contents)
     first_dataset = make_dataset("2026-01")
     second_dataset = make_dataset("2026-02")
     datasets = [
@@ -288,6 +340,19 @@ def test_acquire_missing_datasets_returns_all_staged_csv_files(tmp_path):
         "202601-divvy-tripdata.csv",
         "202602-divvy-tripdata.csv",
     ]
+
+
+@pytest.mark.parametrize(
+    ("body", "message"), [("", "no data records"), ("ride,classic_bike\n", "malformed record")]
+)
+def test_acquire_dataset_rejects_incomplete_csv(tmp_path, body, message):
+    source_zip = tmp_path / "source.zip"
+    make_zip_file(source_zip, "inside.csv", required_header() + body)
+    dataset = replace(
+        make_dataset("2026-01"), url=source_zip.as_uri(), size=source_zip.stat().st_size
+    )
+    with pytest.raises(ValueError, match=message):
+        acquire_dataset(dataset, tmp_path / "staging")
 
 
 def test_refresh_raw_data_snapshot_replaces_raw_folder_with_desired_months(tmp_path):
@@ -321,6 +386,14 @@ def test_refresh_raw_data_snapshot_replaces_raw_folder_with_desired_months(tmp_p
     ]
     assert not obsolete_file.exists()
     assert not unrecognized_file.exists()
+    verified = compare_local_snapshot(required_datasets, raw_folder, verify_provenance=True)
+    assert verified.missing_datasets == []
+
+    revised = replace(required_datasets[0], last_modified="2026-04-01T00:00:00.000Z")
+    changed_csv = raw_folder / "202603-divvy-tripdata.csv"
+    changed_csv.write_text(required_header().replace("ride_id", "ride_xx"))
+    stale = compare_local_snapshot([revised, required_datasets[1]], raw_folder, verify_provenance=True)
+    assert stale.missing_datasets == [revised, required_datasets[1]]
 
 
 def test_refresh_raw_data_snapshot_preserves_previous_snapshot_when_validation_fails(
@@ -436,3 +509,28 @@ def test_refresh_raw_data_snapshot_restores_backup_when_replacement_fails(
         "202601-divvy-tripdata.csv",
         "202602-divvy-tripdata.csv",
     ]
+
+
+def test_interrupted_snapshot_recovery_can_retry_after_write_failure(tmp_path, monkeypatch):
+    raw_folder = tmp_path / "raw"
+    staging_folder = tmp_path / "staging"
+    backup_folder = staging_folder / "raw_snapshot_backup_ready"
+    raw_folder.mkdir()
+    backup_folder.mkdir(parents=True)
+    (raw_folder / "partial.csv").write_text("partial replacement\n")
+    original = backup_folder / "202601-divvy-tripdata.csv"
+    original.write_text(required_header())
+
+    def fail_copy(source, destination):
+        raise OSError("simulated disk write failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(download_data.shutil, "copy2", fail_copy)
+        with pytest.raises(RuntimeError, match="Its backup is at"):
+            download_data.recover_raw_data_snapshot(raw_folder, staging_folder)
+
+    assert original.read_text() == required_header()
+    download_data.recover_raw_data_snapshot(raw_folder, staging_folder)
+    assert (raw_folder / original.name).read_text() == required_header()
+    assert not (raw_folder / "partial.csv").exists()
+    assert not backup_folder.exists()

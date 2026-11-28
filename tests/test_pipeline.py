@@ -67,11 +67,133 @@ def test_parse_arguments_controls_performance_measurement():
     assert measured_arguments.measure_performance is True
 
 
-def mock_current_raw_snapshot(monkeypatch, months: list[str]) -> None:
+def test_cached_snapshot_runs_offline_in_separate_output_root(tmp_path, monkeypatch):
+    snapshot = tmp_path / "inputs"
+    snapshot.mkdir()
+    raw_file = snapshot / "202301-divvy-tripdata.csv"
+    write_trip_csv(raw_file, valid_trip_rows())
+    raw_contents = raw_file.read_bytes()
+    output_root = tmp_path / "artifacts"
+    monkeypatch.setattr(main, "RAW_DATASET_COUNT", 1)
+
+    def unexpected_acquisition():
+        pytest.fail("Cached snapshot runs must not contact the source.")
+
+    monkeypatch.setattr(main, "fetch_available_datasets", unexpected_acquisition)
+    main.main(cached_snapshot=snapshot, output_root=output_root)
+
+    assert raw_file.read_bytes() == raw_contents
+    assert (output_root / "outputs" / "tables" / "ride_activity_summary.csv").is_file()
+
+
+def test_failed_bi_validation_preserves_previous_cleaned_export(tmp_path, monkeypatch, caplog):
+    snapshot = tmp_path / "inputs"
+    snapshot.mkdir()
+    write_trip_csv(snapshot / "202301-divvy-tripdata.csv", valid_trip_rows())
+    processed = tmp_path / "data" / "processed"
+    processed.mkdir(parents=True)
+    previous = processed / "cyclistic_cleaned.csv"
+    previous.write_bytes(b"previous export\n")
+    monkeypatch.setattr(main, "RAW_DATASET_COUNT", 1)
+
+    def fail_validation(cleaned):
+        raise ValueError("BI totals disagree")
+
+    monkeypatch.setattr(main, "create_all_summary_tables", fail_validation)
+    with pytest.raises(ValueError, match="BI totals disagree"):
+        main.main(cached_snapshot=snapshot, output_root=tmp_path)
+
+    assert previous.read_bytes() == b"previous export\n"
+    assert "Pipeline failed while creating summary tables: BI totals disagree" in caplog.text
+
+
+def mock_current_raw_snapshot(monkeypatch, months: list[str]) -> list[DivvyDataset]:
     datasets = [make_dataset(month) for month in months]
 
     monkeypatch.setattr(main, "RAW_DATASET_COUNT", len(datasets))
     monkeypatch.setattr(main, "fetch_available_datasets", lambda: datasets)
+    return datasets
+
+
+def test_locked_workspace_rejects_second_run_and_releases_lock(tmp_path):
+    with main.lock_pipeline_run(tmp_path):
+        with pytest.raises(RuntimeError, match="Could not lock pipeline workspace"):
+            main.main(output_root=tmp_path)
+    with main.lock_pipeline_run(tmp_path):
+        pass
+
+
+def test_refresh_check_and_repeat_skip_acquisition_and_rebuild(tmp_path, monkeypatch, caplog):
+    datasets = mock_current_raw_snapshot(monkeypatch, ["2023-01"])
+    publish_fixture_snapshot(tmp_path, datasets, valid_trip_rows())
+    caplog.set_level("INFO", logger="cyclistic.pipeline")
+
+    def unexpected_acquisition(*args):
+        pytest.fail("A verified snapshot must be reused.")
+
+    monkeypatch.setattr(main, "acquire_missing_datasets", unexpected_acquisition)
+    output = tmp_path / "outputs" / "tables" / "ride_activity_summary.csv"
+    main.main(output_root=tmp_path, refresh_mode="check")
+    assert not output.exists()
+    assert "Refresh required" in caplog.messages
+
+    main.main(output_root=tmp_path, refresh_mode="run")
+    expected_output = output.read_bytes()
+
+    def unexpected_load(*args, **kwargs):
+        pytest.fail("A verified refresh must skip trip loading.")
+
+    with monkeypatch.context() as check:
+        check.setattr(main, "load_trip_files", unexpected_load)
+        main.main(output_root=tmp_path, refresh_mode="run")
+    assert output.read_bytes() == expected_output
+    assert "Refresh is current" in caplog.messages
+
+    output.write_bytes(b"damaged\n")
+    main.main(output_root=tmp_path, refresh_mode="run")
+    assert output.read_bytes() == expected_output
+
+    receipt = tmp_path / "data" / "staging" / "refresh_receipt.sha256"
+    monkeypatch.setattr(main, "REFRESH_EXPORT_VERSION", "changed-export-contract")
+    assert not main.refresh_is_published(main.ensure_project_folders(tmp_path), receipt)
+
+    raw_data = tmp_path / "data" / "raw"
+    main.main(cached_snapshot=raw_data, output_root=tmp_path)
+    assert not receipt.exists()
+
+
+def test_failed_refresh_without_receipt_is_retried(tmp_path, monkeypatch):
+    datasets = mock_current_raw_snapshot(monkeypatch, ["2023-01"])
+    publish_fixture_snapshot(tmp_path, datasets, valid_trip_rows())
+    receipt = tmp_path / "data" / "staging" / "refresh_receipt.sha256"
+
+    def fail_validation(cleaned):
+        raise ValueError("deliberate validation failure")
+
+    with monkeypatch.context() as failure:
+        failure.setattr(main, "create_all_summary_tables", fail_validation)
+        with pytest.raises(ValueError, match="deliberate validation failure"):
+            main.main(output_root=tmp_path, refresh_mode="run")
+    assert not receipt.exists()
+
+    main.main(output_root=tmp_path, refresh_mode="run")
+    assert receipt.is_file()
+
+
+def publish_fixture_snapshot(tmp_path, datasets, rows):
+    staging_folder = tmp_path / "data" / "staging"
+    raw_folder = tmp_path / "data" / "raw"
+    staging_folder.mkdir(parents=True)
+    csv_paths = [staging_folder / dataset.key.replace(".zip", ".csv") for dataset in datasets]
+    for csv_path in csv_paths:
+        write_trip_csv(csv_path, rows)
+    main.refresh_raw_data_snapshot(
+        datasets,
+        main.compare_local_snapshot(datasets, raw_folder),
+        csv_paths,
+        raw_folder,
+        staging_folder,
+    )
 
 
 def test_main_fails_clearly_when_no_official_datasets_exist(tmp_path, monkeypatch):
@@ -80,6 +202,20 @@ def test_main_fails_clearly_when_no_official_datasets_exist(tmp_path, monkeypatc
 
     with pytest.raises(ValueError, match="No monthly Divvy datasets"):
         main.main()
+
+
+def test_incomplete_source_listing_leaves_active_snapshot_intact(tmp_path, monkeypatch):
+    dataset = make_dataset("2023-01")
+    publish_fixture_snapshot(tmp_path, [dataset], valid_trip_rows())
+    paths = main.ensure_project_folders(tmp_path)
+    raw_before = {path.name: path.read_bytes() for path in paths["raw_data"].iterdir()}
+    monkeypatch.setattr(main, "RAW_DATASET_COUNT", 2)
+    monkeypatch.setattr(main, "fetch_available_datasets", lambda: [dataset, dataset])
+
+    with pytest.raises(ValueError, match="1 distinct monthly datasets"):
+        main.ensure_latest_raw_snapshot(paths)
+
+    assert {path.name: path.read_bytes() for path in paths["raw_data"].iterdir()} == raw_before
 
 
 def test_missing_required_input_columns_identifies_file_and_columns(tmp_path):
@@ -106,13 +242,12 @@ def test_main_processes_valid_raw_data_and_creates_outputs(
     tmp_path,
     monkeypatch,
     capsys,
+    caplog,
 ):
+    caplog.set_level("INFO", logger="cyclistic.pipeline")
     monkeypatch.setattr(main, "PROJECT_ROOT", tmp_path)
-    mock_current_raw_snapshot(monkeypatch, ["2023-01"])
-
-    raw_folder = tmp_path / "data" / "raw"
-    raw_folder.mkdir(parents=True)
-    write_trip_csv(raw_folder / "202301-divvy-tripdata.csv", valid_trip_rows())
+    datasets = mock_current_raw_snapshot(monkeypatch, ["2023-01"])
+    publish_fixture_snapshot(tmp_path, datasets, valid_trip_rows())
 
     metrics = main.main(measure_performance=True)
 
@@ -151,6 +286,7 @@ def test_main_processes_valid_raw_data_and_creates_outputs(
     assert metrics.sampled_peak_rss_bytes is not None
     assert metrics.sampled_peak_rss_bytes > 0
     assert "Performance report" in capsys.readouterr().out
+    assert "source_files=1 raw_rows=2 cleaned_rows=2 excluded_rows=0" in caplog.text
 
 
 def test_main_downloads_missing_data_before_loading(tmp_path, monkeypatch, capsys):
@@ -195,11 +331,8 @@ def test_performance_measurement_does_not_change_analytical_outputs(
     monkeypatch,
 ):
     monkeypatch.setattr(main, "PROJECT_ROOT", tmp_path)
-    mock_current_raw_snapshot(monkeypatch, ["2023-01"])
-
-    raw_folder = tmp_path / "data" / "raw"
-    raw_folder.mkdir(parents=True)
-    write_trip_csv(raw_folder / "202301-divvy-tripdata.csv", valid_trip_rows())
+    datasets = mock_current_raw_snapshot(monkeypatch, ["2023-01"])
+    publish_fixture_snapshot(tmp_path, datasets, valid_trip_rows())
 
     main.main(measure_performance=False)
     outputs_without_measurement = read_analytical_outputs(tmp_path)

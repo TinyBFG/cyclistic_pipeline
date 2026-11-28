@@ -1,3 +1,5 @@
+from contextlib import contextmanager
+import os
 from pathlib import Path
 
 
@@ -19,6 +21,29 @@ MONTH_ORDER = [
 ]
 
 RIDER_ORDER = ["casual", "member"]
+
+
+@contextmanager
+def lock_pipeline_run(project_root: Path):
+    """Hold a process lock for the run's snapshot and output workspace."""
+    lock_path = project_root / "data" / "staging" / ".pipeline.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+b") as lock_file:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            raise RuntimeError(
+                f"Could not lock pipeline workspace {project_root}. "
+                "Another pipeline run may be active."
+            ) from error
+        yield
 
 
 def ensure_project_folders(project_root: Path) -> dict[str, Path]:

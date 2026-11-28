@@ -52,8 +52,12 @@ def plot_grouped_bar(
     """Create a grouped bar chart for casual and member ride counts."""
     pivot_table = dataframe.pivot(index=index_column, columns="member_casual", values="total_rides").fillna(0)
 
-    plt.figure(figsize=(10, 5))
-    pivot_table.plot(kind="bar", color=[COLORS.get(column, "#777777") for column in pivot_table.columns])
+    _, axes = plt.subplots(figsize=(10, 5))
+    pivot_table.plot(
+        kind="bar",
+        ax=axes,
+        color=[COLORS.get(column, "#777777") for column in pivot_table.columns],
+    )
     apply_chart_style(title, xlabel, "Total rides")
     plt.legend(title="Rider type")
     save_current_chart(output_folder, file_name)
@@ -61,6 +65,7 @@ def plot_grouped_bar(
 
 def create_all_charts(summary_tables: dict[str, pd.DataFrame], output_folder: Path) -> None:
     """Create all charts required for the case study."""
+    plt.switch_backend("Agg")
     plot_total_rides(summary_tables["member_type_summary"], output_folder)
     plot_average_ride_length(summary_tables["member_type_summary"], output_folder)
     plot_grouped_bar(

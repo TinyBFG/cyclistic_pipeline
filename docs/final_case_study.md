@@ -14,12 +14,15 @@ The project is designed to use 12 monthly CSV files. Each file contains individu
 
 ## 3. Data Cleaning and Preparation
 
-The data cleaning process combines the 12 monthly CSV files into one dataset, validates required columns, removes duplicate rides, converts date and time fields, and creates the fields needed for analysis.
+The pipeline validates required columns in each CSV and combines the source
+files. It parses timestamps, derives analysis fields, filters ineligible
+records, and then retains the first eligible row for each ride ID.
 
 The created analysis fields are:
 
 - `ride_length`
 - `day_of_week`
+- `year_month`
 - `month`
 - `hour`
 
@@ -68,7 +71,11 @@ The project creates the following visualizations:
 
 These charts are saved in `outputs/charts/`.
 
-## 7. Top Three Recommendations
+## 7. Recommendation hypotheses
+
+The project owner can evaluate these existing hypotheses after reviewing the
+verified export. The trip data describes ride activity and does not track
+repeat riders or campaign response.
 
 1. Promote annual memberships to casual riders who ride repeatedly on weekends or during high-demand leisure months.
 2. Create campaign messaging that compares the cost of frequent casual rides with the value of an annual membership.
@@ -84,4 +91,5 @@ Weather, events, tourism patterns, and service availability may also affect ride
 
 Recommended next steps are to run the workflow with the selected 12 months of data, update the Key Findings section with exact results, and use the exported charts in the final portfolio submission.
 
-Future work could include dashboard development or an automated monthly pipeline, but those are intentionally outside the scope of this case study project.
+The BI export guide provides workbook setup and reconciliation steps for the
+dashboard handoff.

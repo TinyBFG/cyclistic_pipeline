@@ -10,6 +10,7 @@ REQUIRED_COLUMNS = {
     "ended_at",
     "member_casual",
 }
+PIPELINE_INPUT_COLUMNS = REQUIRED_COLUMNS | {"start_station_name", "end_station_name"}
 
 
 def find_csv_files(raw_data_folder: Path) -> list[Path]:
@@ -25,11 +26,14 @@ def validate_required_columns(dataframe: pd.DataFrame, file_path: Path) -> None:
         raise ValueError(f"{file_path.name} is missing required columns: {missing}")
 
 
-def load_trip_files(csv_files: list[Path]) -> pd.DataFrame:
+def load_trip_files(
+    csv_files: list[Path], *, columns: set[str] | None = None
+) -> pd.DataFrame:
     """Load and combine a provided list of monthly trip CSV files."""
     dataframes = []
+    use_columns = (lambda column: column in columns) if columns is not None else None
     for file_path in csv_files:
-        monthly_data = pd.read_csv(file_path)
+        monthly_data = pd.read_csv(file_path, usecols=use_columns, dtype={"ride_id": "string"})
         validate_required_columns(monthly_data, file_path)
         dataframes.append(monthly_data)
 
