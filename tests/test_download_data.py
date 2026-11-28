@@ -1,3 +1,4 @@
+from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
 from zipfile import ZipFile
@@ -113,6 +114,16 @@ def test_select_latest_datasets_returns_newest_months_in_order():
 def test_select_latest_datasets_rejects_invalid_count():
     with pytest.raises(ValueError, match="dataset_count"):
         select_latest_datasets([], dataset_count=0)
+
+
+def test_select_latest_datasets_uses_distinct_published_months_across_year_boundary():
+    december = make_dataset("2025-12")
+    february = make_dataset("2026-02")
+    revised_february = replace(february, last_modified="2026-03-05T00:00:00.000Z")
+    assert select_latest_datasets([revised_february, december, february], 2) == [
+        december,
+        revised_february,
+    ]
 
 
 def test_get_month_from_raw_csv_reads_official_monthly_filename(tmp_path):
@@ -348,6 +359,14 @@ def test_refresh_raw_data_snapshot_replaces_raw_folder_with_desired_months(tmp_p
     ]
     assert not obsolete_file.exists()
     assert not unrecognized_file.exists()
+    verified = compare_local_snapshot(required_datasets, raw_folder, verify_provenance=True)
+    assert verified.missing_datasets == []
+
+    revised = replace(required_datasets[0], last_modified="2026-04-01T00:00:00.000Z")
+    changed_csv = raw_folder / "202603-divvy-tripdata.csv"
+    changed_csv.write_text(required_header().replace("ride_id", "ride_xx"))
+    stale = compare_local_snapshot([revised, required_datasets[1]], raw_folder, verify_provenance=True)
+    assert stale.missing_datasets == [revised, required_datasets[1]]
 
 
 def test_refresh_raw_data_snapshot_preserves_previous_snapshot_when_validation_fails(

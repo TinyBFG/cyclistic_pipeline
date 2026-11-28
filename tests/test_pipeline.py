@@ -86,11 +86,28 @@ def test_cached_snapshot_runs_offline_in_separate_output_root(tmp_path, monkeypa
     assert (output_root / "outputs" / "tables" / "ride_activity_summary.csv").is_file()
 
 
-def mock_current_raw_snapshot(monkeypatch, months: list[str]) -> None:
+def mock_current_raw_snapshot(monkeypatch, months: list[str]) -> list[DivvyDataset]:
     datasets = [make_dataset(month) for month in months]
 
     monkeypatch.setattr(main, "RAW_DATASET_COUNT", len(datasets))
     monkeypatch.setattr(main, "fetch_available_datasets", lambda: datasets)
+    return datasets
+
+
+def publish_fixture_snapshot(tmp_path, datasets, rows):
+    staging_folder = tmp_path / "data" / "staging"
+    raw_folder = tmp_path / "data" / "raw"
+    staging_folder.mkdir(parents=True)
+    csv_paths = [staging_folder / dataset.key.replace(".zip", ".csv") for dataset in datasets]
+    for csv_path in csv_paths:
+        write_trip_csv(csv_path, rows)
+    main.refresh_raw_data_snapshot(
+        datasets,
+        main.compare_local_snapshot(datasets, raw_folder),
+        csv_paths,
+        raw_folder,
+        staging_folder,
+    )
 
 
 def test_main_fails_clearly_when_no_official_datasets_exist(tmp_path, monkeypatch):
@@ -99,6 +116,20 @@ def test_main_fails_clearly_when_no_official_datasets_exist(tmp_path, monkeypatc
 
     with pytest.raises(ValueError, match="No monthly Divvy datasets"):
         main.main()
+
+
+def test_incomplete_source_listing_leaves_active_snapshot_intact(tmp_path, monkeypatch):
+    dataset = make_dataset("2023-01")
+    publish_fixture_snapshot(tmp_path, [dataset], valid_trip_rows())
+    paths = main.ensure_project_folders(tmp_path)
+    raw_before = {path.name: path.read_bytes() for path in paths["raw_data"].iterdir()}
+    monkeypatch.setattr(main, "RAW_DATASET_COUNT", 2)
+    monkeypatch.setattr(main, "fetch_available_datasets", lambda: [dataset, dataset])
+
+    with pytest.raises(ValueError, match="1 distinct monthly datasets"):
+        main.ensure_latest_raw_snapshot(paths)
+
+    assert {path.name: path.read_bytes() for path in paths["raw_data"].iterdir()} == raw_before
 
 
 def test_missing_required_input_columns_identifies_file_and_columns(tmp_path):
@@ -127,11 +158,8 @@ def test_main_processes_valid_raw_data_and_creates_outputs(
     capsys,
 ):
     monkeypatch.setattr(main, "PROJECT_ROOT", tmp_path)
-    mock_current_raw_snapshot(monkeypatch, ["2023-01"])
-
-    raw_folder = tmp_path / "data" / "raw"
-    raw_folder.mkdir(parents=True)
-    write_trip_csv(raw_folder / "202301-divvy-tripdata.csv", valid_trip_rows())
+    datasets = mock_current_raw_snapshot(monkeypatch, ["2023-01"])
+    publish_fixture_snapshot(tmp_path, datasets, valid_trip_rows())
 
     metrics = main.main(measure_performance=True)
 
@@ -214,11 +242,8 @@ def test_performance_measurement_does_not_change_analytical_outputs(
     monkeypatch,
 ):
     monkeypatch.setattr(main, "PROJECT_ROOT", tmp_path)
-    mock_current_raw_snapshot(monkeypatch, ["2023-01"])
-
-    raw_folder = tmp_path / "data" / "raw"
-    raw_folder.mkdir(parents=True)
-    write_trip_csv(raw_folder / "202301-divvy-tripdata.csv", valid_trip_rows())
+    datasets = mock_current_raw_snapshot(monkeypatch, ["2023-01"])
+    publish_fixture_snapshot(tmp_path, datasets, valid_trip_rows())
 
     main.main(measure_performance=False)
     outputs_without_measurement = read_analytical_outputs(tmp_path)

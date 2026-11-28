@@ -82,11 +82,18 @@ def ensure_latest_raw_snapshot(paths: dict[str, Path]) -> list[Path]:
 
     if not required_datasets:
         raise ValueError("No monthly Divvy datasets were found at the official source.")
+    if len(required_datasets) != RAW_DATASET_COUNT:
+        raise ValueError(
+            f"Divvy listed {len(required_datasets)} distinct monthly datasets. "
+            f"At least {RAW_DATASET_COUNT} are required to replace the snapshot."
+        )
 
     print(f"Latest available month: {required_datasets[-1].month}")
     print(f"Required window: {format_month_window(required_datasets)}")
 
-    comparison = compare_local_snapshot(required_datasets, paths["raw_data"])
+    comparison = compare_local_snapshot(
+        required_datasets, paths["raw_data"], verify_provenance=True
+    )
     snapshot_is_current = (
         not comparison.missing_datasets
         and not comparison.obsolete_files

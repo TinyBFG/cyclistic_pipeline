@@ -1,5 +1,7 @@
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from hashlib import file_digest
 from http.client import HTTPException
+import json
 from pathlib import Path
 import re
 import shutil
@@ -24,6 +26,7 @@ LOCAL_MONTHLY_CSV_PATTERN = re.compile(
 )
 S3_NAMESPACE = {"s3": "http://s3.amazonaws.com/doc/2006-03-01/"}
 DOWNLOAD_ATTEMPTS = 3
+SNAPSHOT_MANIFEST = "snapshot.json"
 
 
 @dataclass(frozen=True)
@@ -116,7 +119,9 @@ def select_latest_datasets(
     if dataset_count < 1:
         raise ValueError("dataset_count must be at least 1.")
 
-    return sorted(available_datasets, key=lambda dataset: dataset.month)[-dataset_count:]
+    ordered = sorted(available_datasets, key=lambda item: (item.month, item.last_modified))
+    latest_by_month = {dataset.month: dataset for dataset in ordered}
+    return list(latest_by_month.values())[-dataset_count:]
 
 
 def get_month_from_raw_csv(file_path: Path) -> str | None:
@@ -152,21 +157,29 @@ def find_unrecognized_csv_files(raw_data_folder: Path) -> list[Path]:
 
 
 def compare_local_snapshot(
-    required_datasets: list[DivvyDataset], raw_data_folder: Path
+    required_datasets: list[DivvyDataset],
+    raw_data_folder: Path,
+    *,
+    verify_provenance: bool = False,
 ) -> SnapshotComparison:
     """Compare desired official datasets with local raw CSV files."""
     local_files = find_local_monthly_files(raw_data_folder)
     required_months = {dataset.month for dataset in required_datasets}
 
-    reusable_files = {
-        month: file_path
-        for month, file_path in local_files.items()
-        if month in required_months
-    }
+    manifest = _read_snapshot_manifest(raw_data_folder) if verify_provenance else {}
+    reusable_files = {}
+    for dataset in required_datasets:
+        candidate = local_files.get(dataset.month)
+        if candidate is not None and (
+            not verify_provenance or _matches_provenance(
+                candidate, dataset, manifest.get(dataset.month)
+            )
+        ):
+            reusable_files[dataset.month] = candidate
     missing_datasets = [
         dataset
         for dataset in required_datasets
-        if dataset.month not in local_files
+        if dataset.month not in reusable_files
     ]
     obsolete_files = [
         file_path
@@ -180,6 +193,31 @@ def compare_local_snapshot(
         obsolete_files=obsolete_files,
         unrecognized_files=find_unrecognized_csv_files(raw_data_folder),
     )
+
+
+def _read_snapshot_manifest(raw_data_folder: Path) -> dict:
+    try:
+        manifest = json.loads((raw_data_folder / SNAPSHOT_MANIFEST).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return manifest if isinstance(manifest, dict) else {}
+
+
+def _csv_sha256(file_path: Path) -> str:
+    with file_path.open("rb") as csv_file:
+        return file_digest(csv_file, "sha256").hexdigest()
+
+
+def _matches_provenance(file_path: Path, dataset: DivvyDataset, entry: object) -> bool:
+    if not isinstance(entry, dict) or entry.get("source") != asdict(dataset):
+        return False
+    try:
+        return (
+            file_path.stat().st_size == entry.get("csv_bytes")
+            and _csv_sha256(file_path) == entry.get("csv_sha256")
+        )
+    except OSError:
+        return False
 
 
 def download_dataset_zip(dataset: DivvyDataset, staging_folder: Path) -> Path:
@@ -320,9 +358,9 @@ def recover_raw_data_snapshot(raw_data_folder: Path, staging_folder: Path) -> No
 
     raw_data_folder.mkdir(parents=True, exist_ok=True)
     try:
-        for partial_file in raw_data_folder.glob("*.csv"):
+        for partial_file in _snapshot_files(raw_data_folder):
             partial_file.unlink()
-        for backup_file in sorted(backup_folder.glob("*.csv")):
+        for backup_file in _snapshot_files(backup_folder):
             shutil.copy2(backup_file, raw_data_folder / backup_file.name)
         _retire_snapshot_backup(staging_folder)
     except OSError as error:
@@ -339,6 +377,14 @@ def _retire_snapshot_backup(staging_folder: Path) -> None:
         shutil.rmtree(retired_folder)
     backup_folder.rename(retired_folder)
     shutil.rmtree(retired_folder, ignore_errors=True)
+
+
+def _snapshot_files(folder: Path) -> list[Path]:
+    files = sorted(folder.glob("*.csv"))
+    manifest = folder / SNAPSHOT_MANIFEST
+    if manifest.is_file():
+        files.append(manifest)
+    return files
 
 
 def refresh_raw_data_snapshot(
@@ -376,15 +422,27 @@ def refresh_raw_data_snapshot(
         shutil.copy2(source_file, destination)
         validate_downloaded_csv(destination)
 
-    for existing_file in sorted(raw_data_folder.glob("*.csv")):
+    manifest = {}
+    for dataset in required_datasets:
+        csv_path = replacement_folder / get_csv_name_for_dataset(dataset)
+        manifest[dataset.month] = {
+            "source": asdict(dataset),
+            "csv_bytes": csv_path.stat().st_size,
+            "csv_sha256": _csv_sha256(csv_path),
+        }
+    (replacement_folder / SNAPSHOT_MANIFEST).write_text(
+        json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+    )
+
+    for existing_file in _snapshot_files(raw_data_folder):
         shutil.copy2(existing_file, preparing_backup / existing_file.name)
     preparing_backup.rename(backup_folder)
 
     try:
-        for existing_file in sorted(raw_data_folder.glob("*.csv")):
+        for existing_file in _snapshot_files(raw_data_folder):
             existing_file.unlink()
 
-        for replacement_file in sorted(replacement_folder.glob("*.csv")):
+        for replacement_file in _snapshot_files(replacement_folder):
             shutil.copy2(replacement_file, raw_data_folder / replacement_file.name)
         _retire_snapshot_backup(staging_folder)
     except OSError as error:

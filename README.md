@@ -50,7 +50,15 @@ https://divvy-tripdata.s3.amazonaws.com/index.html
 
 When `python main.py` runs, the pipeline checks the official source, identifies the most recent 12 published monthly datasets, and compares those months against the local files in `data/raw/`.
 
-If the local raw-data snapshot is already current, no files are downloaded. If one or more months are missing, the pipeline downloads only the missing ZIP files, extracts the CSVs, validates the required columns, and safely refreshes `data/raw/`.
+The window uses the 12 most recent distinct months actually published. A missing
+calendar month is skipped in favor of the next older published month. The
+pipeline stops if the source lists fewer than 12 distinct months.
+
+The snapshot manifest records the source URL, object size and modification time,
+plus each extracted CSV's size and SHA-256. A month is reused when its source
+metadata and local contents match. Older snapshots without a manifest require a
+one-time refresh. Downloads are staged and checked before replacement, and the
+previous snapshot can be restored if publishing fails.
 
 The `data/raw/` folder is treated as the active rolling 12-month snapshot used for the current analysis. It should not grow into a permanent archive of every historical month.
 
