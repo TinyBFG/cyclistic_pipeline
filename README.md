@@ -54,20 +54,21 @@ The window uses the 12 most recent distinct months actually published. A missing
 calendar month is skipped in favor of the next older published month. The
 pipeline stops if the source lists fewer than 12 distinct months.
 
-The snapshot manifest records the source URL, object size and modification time,
+The snapshot manifest records the source URL, object size, ETag and modification time,
 plus each extracted CSV's size and SHA-256. A month is reused when its source
 metadata and local contents match. Older snapshots without a manifest require a
 one-time refresh. Downloads are staged and checked before replacement, and the
-previous snapshot can be restored if publishing fails.
+previous snapshot can be restored if publishing fails. The pipeline takes an
+exclusive lock on its workspace while it runs.
 
 The `data/raw/` folder is treated as the active rolling 12-month snapshot used for the current analysis. It should not grow into a permanent archive of every historical month.
 
 ## How to Run the Project
 
-1. Install dependencies:
+1. Install dependencies. The project was verified with Python 3.14.5.
 
 ```bash
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 ```
 
 2. Run the full analysis:
@@ -125,9 +126,10 @@ Get-ChildItem data/raw -Filter *.csv | Sort-Object Name | Get-FileHash -Algorith
 python main.py --measure-performance --cached-snapshot data/raw --output-root data/staging/benchmark
 ```
 
-The cached run skips the source check and reports its monthly inputs. Use a
-snapshot from a successful acquisition with 12 official monthly CSVs. The output
-directory can be reused across sequential repetitions.
+The cached run skips the source check and reports its monthly inputs. Use a fixed,
+validated snapshot with 12 official monthly CSVs. Run it separately from any
+online refresh targeting its input directory. The output directory can be reused
+across sequential repetitions.
 
 1. Use the same computer and Python environment.
 2. Confirm both runs use the same CSV filenames and hashes.
@@ -141,11 +143,13 @@ directory can be reused across sequential repetitions.
 Peak memory is sampled periodically, so it is an estimate rather than a guaranteed
 observation of every short-lived memory spike. Benchmark results should remain
 local unless deliberately selected as a documentation artifact.
+See [`docs/performance_optimization.md`](docs/performance_optimization.md) for the
+measured before-and-after comparison.
 
 ## How to Run Tests
 
 ```bash
-pytest
+python -m pytest
 ```
 
 The tests use small sample data and do not require the full Divvy dataset.
@@ -161,11 +165,11 @@ The project produces:
 - a reconciled BI-ready activity summary for Power BI or Tableau Public
 - summary tables comparing casual riders and members
 - polished charts for key usage patterns
-- a concise final case study document
-- top three recommendations
+- a case study template for analyst interpretation and recommendations
 
 ## Notes
 
-This version focuses on a local, single-command Cyclistic pipeline. It automatically
-maintains the latest 12 months of official Divvy data and produces a shared BI-ready
-CSV, but it does not include scheduling, cloud deployment, or dashboard files.
+The local pipeline maintains the latest 12 published months of official Divvy
+data and produces a BI-ready CSV for the dashboard handoff.
+The [proposed v1.0.0 release notes](docs/release_notes_v1.0.0.md) summarize changes
+and verification scope.
