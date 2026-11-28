@@ -195,4 +195,10 @@ def save_summary_tables(
     """Export summary tables as CSV files."""
     output_folder.mkdir(parents=True, exist_ok=True)
     for table_name, table in summary_tables.items():
-        table.to_csv(output_folder / f"{table_name}.csv", index=False)
+        destination = output_folder / f"{table_name}.csv"
+        partial = destination.with_suffix(".csv.part")
+        try:
+            table.to_csv(partial, index=False)
+            partial.replace(destination)
+        finally:
+            partial.unlink(missing_ok=True)

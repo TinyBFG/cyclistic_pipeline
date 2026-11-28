@@ -30,14 +30,15 @@ New-Item -ItemType Directory -Force -Path $state | Out-Null
 $mode = if ($CheckOnly) { '--check-refresh' } else { '--refresh-if-changed' }
 $log = Join-Path $state 'last-run.log'
 $attempt = Join-Path $state ([guid]::NewGuid().ToString() + '.log')
+Set-Content -LiteralPath $attempt -Value "Refresh start $([DateTimeOffset]::Now.ToString('o'))"
 try {
-    Set-Content -LiteralPath $attempt -Value "Refresh start $([DateTimeOffset]::Now.ToString('o'))"
     & $python.Source (Join-Path $repository 'main.py') $mode --output-root $Workspace *>> $attempt
     $result = $LASTEXITCODE
-    Add-Content -LiteralPath $attempt -Value "Refresh exit code $result"
-    [IO.File]::Move($attempt, $log, $true)
-    Get-Content -LiteralPath $log
-    exit $result
-} finally {
-    if (Test-Path -LiteralPath $attempt) { Remove-Item -LiteralPath $attempt }
+} catch {
+    $result = 1
+    Add-Content -LiteralPath $attempt -Value "Refresh launcher error: $($_.Exception.Message)"
 }
+Add-Content -LiteralPath $attempt -Value "Refresh exit code $result"
+[IO.File]::Move($attempt, $log, $true)
+Get-Content -LiteralPath $log
+exit $result

@@ -33,6 +33,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 logger = logging.getLogger("cyclistic.pipeline")
 RAW_DATASET_COUNT = 12
 RefreshMode = Literal["run", "check"]
+REFRESH_EXPORT_VERSION = "1"
 ANALYTICAL_COLUMNS = {
     "ride_id",
     "rideable_type",
@@ -173,7 +174,7 @@ def refresh_fingerprint(paths: dict[str, Path]) -> str | None:
         paths["raw_data"] / SNAPSHOT_MANIFEST,
         paths["tables"] / "ride_activity_summary.csv",
     )
-    hashes = []
+    hashes = [REFRESH_EXPORT_VERSION]
     try:
         for path in files:
             with path.open("rb") as stream:
@@ -259,8 +260,7 @@ def _run_pipeline(
                 "The raw-data snapshot refresh did not produce input files."
             )
 
-        if cached_snapshot is None:
-            receipt.unlink(missing_ok=True)
+        receipt.unlink(missing_ok=True)
         stage = "loading raw trip data"
         logger.info("Loading raw trip data")
         with measure_stage(stage, timings, enabled=measure_performance):

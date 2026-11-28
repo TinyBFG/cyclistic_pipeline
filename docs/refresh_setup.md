@@ -5,7 +5,10 @@ compares their source identity with the managed raw snapshot. It also checks
 the last successful receipt against the current snapshot manifest and the
 activity CSV. When both match, it skips downloads and analysis. A changed
 source, missing receipt, or edited BI CSV triggers rebuild on the next run.
-The receipt is written after a successful pipeline run.
+The receipt is written after a successful managed run. A cached run that
+writes to the same output workspace invalidates it. Maintainers should bump
+`REFRESH_EXPORT_VERSION` in `main.py` when a released change alters the
+analytical output contract so existing workspaces rebuild on their next run.
 
 ## Check eligibility
 

@@ -153,6 +153,14 @@ def test_refresh_check_and_repeat_skip_acquisition_and_rebuild(tmp_path, monkeyp
     main.main(output_root=tmp_path, refresh_mode="run")
     assert output.read_bytes() == expected_output
 
+    receipt = tmp_path / "data" / "staging" / "refresh_receipt.sha256"
+    monkeypatch.setattr(main, "REFRESH_EXPORT_VERSION", "changed-export-contract")
+    assert not main.refresh_is_published(main.ensure_project_folders(tmp_path), receipt)
+
+    raw_data = tmp_path / "data" / "raw"
+    main.main(cached_snapshot=raw_data, output_root=tmp_path)
+    assert not receipt.exists()
+
 
 def test_failed_refresh_without_receipt_is_retried(tmp_path, monkeypatch):
     datasets = mock_current_raw_snapshot(monkeypatch, ["2023-01"])

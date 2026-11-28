@@ -4,6 +4,7 @@ import pandas as pd
 import pytest
 
 from src.analyze_data import (
+    save_summary_tables,
     summarize_by_member_type,
     summarize_ride_activity,
     validate_ride_activity_summary,
@@ -19,6 +20,21 @@ def test_combining_multiple_csv_files():
 
     assert len(result) == 5
     assert set(result["ride_id"]) == {"ride_1", "ride_2", "ride_3", "ride_4", "ride_5"}
+
+
+def test_failed_summary_write_preserves_previous_csv(tmp_path, monkeypatch):
+    existing = tmp_path / "ride_activity_summary.csv"
+    existing.write_bytes(b"previous complete export\n")
+
+    def fail_write(self, path, *, index):
+        path.write_bytes(b"incomplete")
+        raise OSError("interrupted write")
+
+    monkeypatch.setattr(pd.DataFrame, "to_csv", fail_write)
+    with pytest.raises(OSError, match="interrupted write"):
+        save_summary_tables({"ride_activity_summary": pd.DataFrame()}, tmp_path)
+    assert existing.read_bytes() == b"previous complete export\n"
+    assert list(tmp_path.iterdir()) == [existing]
 
 
 def test_loading_discovered_csv_files():
