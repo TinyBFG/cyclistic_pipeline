@@ -61,6 +61,7 @@ def plot_grouped_bar(
 
 def create_all_charts(summary_tables: dict[str, pd.DataFrame], output_folder: Path) -> None:
     """Create all charts required for the case study."""
+    plt.switch_backend("Agg")
     plot_total_rides(summary_tables["member_type_summary"], output_folder)
     plot_average_ride_length(summary_tables["member_type_summary"], output_folder)
     plot_grouped_bar(
