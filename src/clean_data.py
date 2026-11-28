@@ -13,8 +13,10 @@ REQUIRED_NON_NULL_COLUMNS = [
 def add_analysis_fields(dataframe: pd.DataFrame) -> pd.DataFrame:
     """Add ride duration and time-based analysis fields."""
     trips = dataframe.copy()
-    trips["started_at"] = pd.to_datetime(trips["started_at"], errors="coerce")
-    trips["ended_at"] = pd.to_datetime(trips["ended_at"], errors="coerce")
+    for column in ("started_at", "ended_at"):
+        trips[column] = pd.to_datetime(trips[column], format="ISO8601", errors="coerce")
+        if trips[column].dt.tz is not None:
+            raise ValueError(f"{column} must contain local timestamps without UTC offsets.")
 
     trips["ride_length"] = (
         trips["ended_at"] - trips["started_at"]

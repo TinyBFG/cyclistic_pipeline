@@ -31,9 +31,9 @@ def load_trip_files(
 ) -> pd.DataFrame:
     """Load and combine a provided list of monthly trip CSV files."""
     dataframes = []
+    use_columns = (lambda column: column in columns) if columns is not None else None
     for file_path in csv_files:
-        use_columns = (lambda column: column in columns) if columns is not None else None
-        monthly_data = pd.read_csv(file_path, usecols=use_columns)
+        monthly_data = pd.read_csv(file_path, usecols=use_columns, dtype={"ride_id": "string"})
         validate_required_columns(monthly_data, file_path)
         dataframes.append(monthly_data)
 

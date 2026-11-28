@@ -18,10 +18,13 @@ Each file must include the columns needed for the case study:
 
 If a file is missing one of these columns, the project stops and reports the missing column.
 Station names are optional.
+Ride IDs are read as text, which preserves leading zeroes.
 
 ## 3. Convert Date and Time Fields
 
-The `started_at` and `ended_at` columns are converted into datetime values. Rows with invalid date or time values are removed because ride duration and time-based analysis depend on these fields.
+The `started_at` and `ended_at` columns are parsed as ISO 8601, including
+mixed whole-second and fractional-second values. Rows with unparseable date or
+time values are removed because duration and time-based analysis depend on them.
 
 Divvy timestamps are treated as local wall-clock times. Elapsed minutes use
 timestamp subtraction as supplied, so trips crossing a daylight-saving

@@ -137,3 +137,19 @@ def test_first_valid_duplicate_is_retained_across_source_files(tmp_path):
     assert cleaned["member_casual"].tolist() == ["casual", "member"]
     assert cleaned["ride_length"].tolist() == [60.0, 1440.0]
     assert cleaned["start_station_name"].isna().all()
+
+
+def test_mixed_timestamp_precision_and_leading_zero_ids_are_preserved(tmp_path):
+    raw_file = tmp_path / "202512-divvy-tripdata.csv"
+    raw_file.write_text(
+        "ride_id,rideable_type,started_at,ended_at,member_casual\n"
+        "001,classic_bike,2025-12-01 10:00:00,2025-12-01 10:01:00,member\n"
+        "1,electric_bike,2025-12-01 10:00:00.000,2025-12-01 10:01:00.500,casual\n"
+        "2,electric_bike,2025-02-30 10:00:00,2025-12-01 10:01:00,casual\n"
+    )
+
+    cleaned = clean_trip_data(load_trip_files([raw_file]))
+
+    assert cleaned["ride_id"].tolist() == ["001", "1"]
+    assert cleaned["member_casual"].tolist() == ["member", "casual"]
+    assert cleaned["ride_length"].tolist() == [1.0, 60.5 / 60]
