@@ -1,4 +1,5 @@
 import argparse
+import logging
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -25,6 +26,7 @@ from src.utils import ensure_project_folders, lock_pipeline_run
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent
+logger = logging.getLogger("cyclistic.pipeline")
 RAW_DATASET_COUNT = 12
 ANALYTICAL_COLUMNS = {
     "ride_id",
@@ -74,7 +76,7 @@ def format_month_window(required_datasets: list[DivvyDataset]) -> str:
 def ensure_latest_raw_snapshot(paths: dict[str, Path]) -> list[Path]:
     """Ensure data/raw contains the latest rolling Divvy raw-data snapshot."""
     recover_raw_data_snapshot(paths["raw_data"], paths["staging_data"])
-    print("Checking Divvy data source...")
+    logger.info("Checking Divvy data source")
     available_datasets = fetch_available_datasets()
     required_datasets = select_latest_datasets(
         available_datasets,
@@ -89,8 +91,7 @@ def ensure_latest_raw_snapshot(paths: dict[str, Path]) -> list[Path]:
             f"At least {RAW_DATASET_COUNT} are required to replace the snapshot."
         )
 
-    print(f"Latest available month: {required_datasets[-1].month}")
-    print(f"Required window: {format_month_window(required_datasets)}")
+    logger.info("Required source window: %s", format_month_window(required_datasets))
 
     comparison = compare_local_snapshot(
         required_datasets, paths["raw_data"], verify_provenance=True
@@ -102,22 +103,18 @@ def ensure_latest_raw_snapshot(paths: dict[str, Path]) -> list[Path]:
     )
 
     if snapshot_is_current:
-        print("Local raw-data snapshot is current. No downloads required.")
+        logger.info("Local raw-data snapshot is current")
         return find_csv_files(paths["raw_data"])
 
     if comparison.reusable_files:
-        print(f"Reusing {len(comparison.reusable_files)} existing monthly files.")
+        logger.info("Reusing %d existing monthly files", len(comparison.reusable_files))
     if comparison.missing_datasets:
-        print(f"Downloading {len(comparison.missing_datasets)} missing monthly files...")
+        logger.info("Downloading %d missing monthly files", len(comparison.missing_datasets))
     if comparison.obsolete_files:
-        print(
-            f"Removing {len(comparison.obsolete_files)} obsolete monthly files "
-            "after validation."
-        )
+        logger.info("Removing %d obsolete monthly files after validation", len(comparison.obsolete_files))
     if comparison.unrecognized_files:
-        print(
-            f"Removing {len(comparison.unrecognized_files)} unrecognized CSV files "
-            "after validation."
+        logger.warning(
+            "Removing %d unrecognized CSV files after validation", len(comparison.unrecognized_files)
         )
 
     with TemporaryDirectory(dir=paths["staging_data"], prefix="acquire-") as acquisition:
@@ -129,7 +126,7 @@ def ensure_latest_raw_snapshot(paths: dict[str, Path]) -> list[Path]:
             paths["raw_data"],
             paths["staging_data"],
         )
-    print("Raw-data snapshot updated successfully.")
+    logger.info("Raw-data snapshot updated successfully")
     return refreshed_files
 
 
@@ -159,7 +156,7 @@ def _run_pipeline(
 ) -> None:
     """Run the pipeline stages and record optional stage timings."""
     stage = "starting"
-    print("Starting Cyclistic pipeline...")
+    logger.info("Starting Cyclistic pipeline")
 
     try:
         stage = "preparing project folders"
@@ -179,7 +176,7 @@ def _run_pipeline(
                     raise ValueError(
                         f"A cached snapshot must contain {RAW_DATASET_COUNT} Divvy monthly CSVs."
                     )
-                print(f"Using cached snapshot: {', '.join(months)}")
+                logger.info("Using cached snapshot: %s", ", ".join(months))
         if not csv_files:
             raise FileNotFoundError(
                 f"No CSV files found in {paths['raw_data']}. "
@@ -187,29 +184,29 @@ def _run_pipeline(
             )
 
         stage = "loading raw trip data"
-        print("Loading raw trip data...")
+        logger.info("Loading raw trip data")
         with measure_stage(stage, timings, enabled=measure_performance):
             raw_trips = load_trip_files(csv_files, columns=PIPELINE_INPUT_COLUMNS)
             raw_row_count = len(raw_trips)
 
         stage = "cleaning and preparing trip data"
-        print("Cleaning and preparing trip data...")
+        logger.info("Cleaning and preparing trip data")
         with measure_stage(stage, timings, enabled=measure_performance):
             cleaned_trips = clean_trip_data(raw_trips)
             del raw_trips
 
         stage = "validating cleaned data"
-        print("Validating cleaned data...")
+        logger.info("Validating cleaned data")
         with measure_stage(stage, timings, enabled=measure_performance):
             validate_processed_data(cleaned_trips)
 
         stage = "creating summary tables"
-        print("Creating summary tables...")
+        logger.info("Creating summary tables")
         with measure_stage(stage, timings, enabled=measure_performance):
             summary_tables = create_all_summary_tables(cleaned_trips)
 
         stage = "exporting cleaned data"
-        print("Exporting cleaned data...")
+        logger.info("Exporting cleaned data")
         cleaned_path = paths["processed_data"] / "cyclistic_cleaned.csv"
         partial_export = cleaned_path.with_suffix(".csv.part")
         with measure_stage(stage, timings, enabled=measure_performance):
@@ -224,26 +221,23 @@ def _run_pipeline(
             save_summary_tables(summary_tables, paths["tables"])
 
         stage = "creating charts"
-        print("Creating charts...")
+        logger.info("Creating charts")
         with measure_stage(stage, timings, enabled=measure_performance):
             from src.visualize_data import create_all_charts
 
             create_all_charts(summary_tables, paths["charts"])
 
     except Exception as error:
-        print(f"Pipeline failed while {stage}: {error}")
+        logger.error("Pipeline failed while %s: %s", stage, error)
         raise
 
     cleaned_row_count = len(cleaned_trips)
 
-    print("Pipeline completed successfully.")
-    print(f"Source files processed: {len(csv_files)}")
-    print(f"Raw rows loaded: {raw_row_count}")
-    print(f"Cleaned rows retained: {cleaned_row_count}")
-    print(f"Rows removed: {raw_row_count - cleaned_row_count}")
-    print(f"Cleaned data: {cleaned_path}")
-    print(f"Tables: {paths['tables']}")
-    print(f"Charts: {paths['charts']}")
+    logger.info(
+        "Pipeline completed: source_files=%d raw_rows=%d cleaned_rows=%d excluded_rows=%d",
+        len(csv_files), raw_row_count, cleaned_row_count, raw_row_count - cleaned_row_count,
+    )
+    logger.info("Exports written: cleaned=%s tables=%s charts=%s", cleaned_path, paths["tables"], paths["charts"])
 
 
 def main(
@@ -281,6 +275,9 @@ def main(
 
 if __name__ == "__main__":
     command_line_arguments = parse_arguments()
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s"
+    )
     main(
         measure_performance=command_line_arguments.measure_performance,
         cached_snapshot=command_line_arguments.cached_snapshot,

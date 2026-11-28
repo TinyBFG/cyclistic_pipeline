@@ -86,7 +86,7 @@ def test_cached_snapshot_runs_offline_in_separate_output_root(tmp_path, monkeypa
     assert (output_root / "outputs" / "tables" / "ride_activity_summary.csv").is_file()
 
 
-def test_failed_bi_validation_preserves_previous_cleaned_export(tmp_path, monkeypatch):
+def test_failed_bi_validation_preserves_previous_cleaned_export(tmp_path, monkeypatch, caplog):
     snapshot = tmp_path / "inputs"
     snapshot.mkdir()
     write_trip_csv(snapshot / "202301-divvy-tripdata.csv", valid_trip_rows())
@@ -104,6 +104,7 @@ def test_failed_bi_validation_preserves_previous_cleaned_export(tmp_path, monkey
         main.main(cached_snapshot=snapshot, output_root=tmp_path)
 
     assert previous.read_bytes() == b"previous export\n"
+    assert "Pipeline failed while creating summary tables: BI totals disagree" in caplog.text
 
 
 def mock_current_raw_snapshot(monkeypatch, months: list[str]) -> list[DivvyDataset]:
@@ -184,7 +185,9 @@ def test_main_processes_valid_raw_data_and_creates_outputs(
     tmp_path,
     monkeypatch,
     capsys,
+    caplog,
 ):
+    caplog.set_level("INFO", logger="cyclistic.pipeline")
     monkeypatch.setattr(main, "PROJECT_ROOT", tmp_path)
     datasets = mock_current_raw_snapshot(monkeypatch, ["2023-01"])
     publish_fixture_snapshot(tmp_path, datasets, valid_trip_rows())
@@ -226,6 +229,7 @@ def test_main_processes_valid_raw_data_and_creates_outputs(
     assert metrics.sampled_peak_rss_bytes is not None
     assert metrics.sampled_peak_rss_bytes > 0
     assert "Performance report" in capsys.readouterr().out
+    assert "source_files=1 raw_rows=2 cleaned_rows=2 excluded_rows=0" in caplog.text
 
 
 def test_main_downloads_missing_data_before_loading(tmp_path, monkeypatch, capsys):
