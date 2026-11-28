@@ -8,6 +8,7 @@ from src.download_data import (
     acquire_missing_datasets,
     compare_local_snapshot,
     fetch_available_datasets,
+    recover_raw_data_snapshot,
     refresh_raw_data_snapshot,
     select_latest_datasets,
 )
@@ -60,6 +61,7 @@ def format_month_window(required_datasets: list[DivvyDataset]) -> str:
 
 def ensure_latest_raw_snapshot(paths: dict[str, Path]) -> list[Path]:
     """Ensure data/raw contains the latest rolling Divvy raw-data snapshot."""
+    recover_raw_data_snapshot(paths["raw_data"], paths["staging_data"])
     print("Checking Divvy data source...")
     available_datasets = fetch_available_datasets()
     required_datasets = select_latest_datasets(

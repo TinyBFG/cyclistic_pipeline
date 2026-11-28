@@ -436,3 +436,28 @@ def test_refresh_raw_data_snapshot_restores_backup_when_replacement_fails(
         "202601-divvy-tripdata.csv",
         "202602-divvy-tripdata.csv",
     ]
+
+
+def test_interrupted_snapshot_recovery_can_retry_after_write_failure(tmp_path, monkeypatch):
+    raw_folder = tmp_path / "raw"
+    staging_folder = tmp_path / "staging"
+    backup_folder = staging_folder / "raw_snapshot_backup_ready"
+    raw_folder.mkdir()
+    backup_folder.mkdir(parents=True)
+    (raw_folder / "partial.csv").write_text("partial replacement\n")
+    original = backup_folder / "202601-divvy-tripdata.csv"
+    original.write_text(required_header())
+
+    def fail_copy(source, destination):
+        raise OSError("simulated disk write failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(download_data.shutil, "copy2", fail_copy)
+        with pytest.raises(RuntimeError, match="Its backup is at"):
+            download_data.recover_raw_data_snapshot(raw_folder, staging_folder)
+
+    assert original.read_text() == required_header()
+    download_data.recover_raw_data_snapshot(raw_folder, staging_folder)
+    assert (raw_folder / original.name).read_text() == required_header()
+    assert not (raw_folder / "partial.csv").exists()
+    assert not backup_folder.exists()

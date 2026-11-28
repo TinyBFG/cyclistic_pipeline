@@ -290,6 +290,40 @@ def build_snapshot_source_map(
     return snapshot_sources
 
 
+def recover_raw_data_snapshot(raw_data_folder: Path, staging_folder: Path) -> None:
+    """Restore a complete backup left by an interrupted snapshot update."""
+    legacy_backup = staging_folder / "raw_snapshot_backup"
+    if legacy_backup.exists():
+        raise RuntimeError(
+            f"Inspect the legacy snapshot backup at {legacy_backup} before refreshing."
+        )
+    backup_folder = staging_folder / "raw_snapshot_backup_ready"
+    if not backup_folder.exists():
+        return
+
+    raw_data_folder.mkdir(parents=True, exist_ok=True)
+    try:
+        for partial_file in raw_data_folder.glob("*.csv"):
+            partial_file.unlink()
+        for backup_file in sorted(backup_folder.glob("*.csv")):
+            shutil.copy2(backup_file, raw_data_folder / backup_file.name)
+        _retire_snapshot_backup(staging_folder)
+    except OSError as error:
+        raise RuntimeError(
+            f"Could not restore the previous snapshot. Its backup is at {backup_folder}."
+        ) from error
+
+
+def _retire_snapshot_backup(staging_folder: Path) -> None:
+    """Remove the recovery marker atomically before deleting backup copies."""
+    backup_folder = staging_folder / "raw_snapshot_backup_ready"
+    retired_folder = staging_folder / "raw_snapshot_backup_cleanup"
+    if retired_folder.exists():
+        shutil.rmtree(retired_folder)
+    backup_folder.rename(retired_folder)
+    shutil.rmtree(retired_folder, ignore_errors=True)
+
+
 def refresh_raw_data_snapshot(
     required_datasets: list[DivvyDataset],
     comparison: SnapshotComparison,
@@ -307,15 +341,18 @@ def refresh_raw_data_snapshot(
         acquired_files,
     )
     replacement_folder = staging_folder / "raw_snapshot_replacement"
-    backup_folder = staging_folder / "raw_snapshot_backup"
+    backup_folder = staging_folder / "raw_snapshot_backup_ready"
+    preparing_backup = staging_folder / "raw_snapshot_backup_preparing"
 
     if replacement_folder.exists():
         shutil.rmtree(replacement_folder)
     if backup_folder.exists():
-        shutil.rmtree(backup_folder)
+        raise RuntimeError("Recover the previous snapshot before attempting a refresh.")
+    if preparing_backup.exists():
+        shutil.rmtree(preparing_backup)
 
     replacement_folder.mkdir(parents=True)
-    backup_folder.mkdir(parents=True)
+    preparing_backup.mkdir(parents=True)
 
     for csv_name, source_file in snapshot_sources.items():
         destination = replacement_folder / csv_name
@@ -323,7 +360,8 @@ def refresh_raw_data_snapshot(
         validate_downloaded_csv(destination)
 
     for existing_file in sorted(raw_data_folder.glob("*.csv")):
-        shutil.copy2(existing_file, backup_folder / existing_file.name)
+        shutil.copy2(existing_file, preparing_backup / existing_file.name)
+    preparing_backup.rename(backup_folder)
 
     try:
         for existing_file in sorted(raw_data_folder.glob("*.csv")):
@@ -331,16 +369,13 @@ def refresh_raw_data_snapshot(
 
         for replacement_file in sorted(replacement_folder.glob("*.csv")):
             shutil.copy2(replacement_file, raw_data_folder / replacement_file.name)
+        _retire_snapshot_backup(staging_folder)
     except OSError as error:
-        for partial_file in sorted(raw_data_folder.glob("*.csv")):
-            partial_file.unlink()
-        for backup_file in sorted(backup_folder.glob("*.csv")):
-            shutil.copy2(backup_file, raw_data_folder / backup_file.name)
+        recover_raw_data_snapshot(raw_data_folder, staging_folder)
         raise RuntimeError(
             "Failed to update raw-data snapshot; previous snapshot was restored."
         ) from error
     finally:
         shutil.rmtree(replacement_folder, ignore_errors=True)
-        shutil.rmtree(backup_folder, ignore_errors=True)
 
     return sorted(raw_data_folder.glob("*.csv"))
