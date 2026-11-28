@@ -91,6 +91,20 @@ def test_parse_dataset_listing_returns_continuation_token_when_present():
     assert next_token == "next-page"
 
 
+def test_fetch_available_datasets_rejects_repeated_page_token(monkeypatch):
+    truncated = make_s3_listing(["202601-divvy-tripdata.zip"], "repeat")
+    requested = []
+
+    def fetch_page(token):
+        requested.append(token)
+        return truncated
+
+    monkeypatch.setattr(download_data, "fetch_bucket_listing_xml", fetch_page)
+    with pytest.raises(ValueError, match="repeated a listing continuation token"):
+        download_data.fetch_available_datasets()
+    assert requested == [None, "repeat"]
+
+
 def test_select_latest_datasets_returns_newest_months_in_order():
     xml_text = make_s3_listing(
         [
@@ -276,7 +290,7 @@ def test_acquire_dataset_downloads_extracts_validates_and_removes_zip(tmp_path):
     make_zip_file(
         source_zip,
         "inside.csv",
-        "ride_id,rideable_type,started_at,ended_at,member_casual\n",
+        required_header() + "ride,classic_bike,2026-01-01,2026-01-02,member\n",
     )
     dataset = make_dataset("2026-01")
     dataset = DivvyDataset(
@@ -298,9 +312,9 @@ def test_acquire_dataset_downloads_extracts_validates_and_removes_zip(tmp_path):
 def test_acquire_missing_datasets_returns_all_staged_csv_files(tmp_path):
     first_zip = tmp_path / "first.zip"
     second_zip = tmp_path / "second.zip"
-    csv_header = "ride_id,rideable_type,started_at,ended_at,member_casual\n"
-    make_zip_file(first_zip, "first.csv", csv_header)
-    make_zip_file(second_zip, "second.csv", csv_header)
+    csv_contents = required_header() + "ride,classic_bike,2026-01-01,2026-01-02,member\n"
+    make_zip_file(first_zip, "first.csv", csv_contents)
+    make_zip_file(second_zip, "second.csv", csv_contents)
     first_dataset = make_dataset("2026-01")
     second_dataset = make_dataset("2026-02")
     datasets = [
@@ -326,6 +340,19 @@ def test_acquire_missing_datasets_returns_all_staged_csv_files(tmp_path):
         "202601-divvy-tripdata.csv",
         "202602-divvy-tripdata.csv",
     ]
+
+
+@pytest.mark.parametrize(
+    ("body", "message"), [("", "no data records"), ("ride,classic_bike\n", "malformed record")]
+)
+def test_acquire_dataset_rejects_incomplete_csv(tmp_path, body, message):
+    source_zip = tmp_path / "source.zip"
+    make_zip_file(source_zip, "inside.csv", required_header() + body)
+    dataset = replace(
+        make_dataset("2026-01"), url=source_zip.as_uri(), size=source_zip.stat().st_size
+    )
+    with pytest.raises(ValueError, match=message):
+        acquire_dataset(dataset, tmp_path / "staging")
 
 
 def test_refresh_raw_data_snapshot_replaces_raw_folder_with_desired_months(tmp_path):

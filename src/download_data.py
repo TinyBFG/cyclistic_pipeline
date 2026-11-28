@@ -1,3 +1,4 @@
+import csv
 from dataclasses import asdict, dataclass
 from hashlib import file_digest
 from http.client import HTTPException
@@ -10,7 +11,7 @@ import xml.etree.ElementTree as ET
 from zipfile import BadZipFile, ZipFile
 from urllib.error import HTTPError
 from urllib.parse import urlencode
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 import pandas as pd
 
@@ -38,6 +39,7 @@ class DivvyDataset:
     url: str
     size: int
     last_modified: str
+    etag: str = ""
 
 
 @dataclass(frozen=True)
@@ -62,8 +64,22 @@ def build_bucket_listing_url(continuation_token: str | None = None) -> str:
 def fetch_bucket_listing_xml(continuation_token: str | None = None) -> str:
     """Fetch one XML page from the official Divvy S3 bucket listing."""
     listing_url = build_bucket_listing_url(continuation_token)
-    with urlopen(listing_url, timeout=30) as response:
-        return response.read().decode("utf-8")
+    for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+        try:
+            with urlopen(listing_url, timeout=30) as response:
+                return response.read().decode("utf-8")
+        except (OSError, HTTPException) as error:
+            if not _retryable_source_error(error) or attempt == DOWNLOAD_ATTEMPTS:
+                raise RuntimeError("Could not read the Divvy source listing.") from error
+        sleep(attempt)
+
+
+def _retryable_source_error(error: Exception) -> bool:
+    return (
+        not isinstance(error, HTTPError)
+        or error.code in {408, 429}
+        or error.code >= 500
+    )
 
 
 def parse_dataset_listing(xml_text: str) -> tuple[list[DivvyDataset], str | None]:
@@ -87,12 +103,18 @@ def parse_dataset_listing(xml_text: str) -> tuple[list[DivvyDataset], str | None
                 last_modified=contents.findtext(
                     "s3:LastModified", default="", namespaces=S3_NAMESPACE
                 ),
+                etag=contents.findtext("s3:ETag", default="", namespaces=S3_NAMESPACE),
             )
         )
 
     next_token = root.findtext(
         "s3:NextContinuationToken", default=None, namespaces=S3_NAMESPACE
     )
+    if (
+        root.findtext("s3:IsTruncated", namespaces=S3_NAMESPACE) == "true"
+        and not next_token
+    ):
+        raise ValueError("The Divvy source listing is truncated without a continuation token.")
     return sorted(datasets, key=lambda dataset: dataset.month), next_token
 
 
@@ -100,6 +122,7 @@ def fetch_available_datasets() -> list[DivvyDataset]:
     """Return all official monthly Divvy datasets currently listed by the source."""
     datasets = []
     continuation_token = None
+    seen_tokens = set()
 
     while True:
         xml_text = fetch_bucket_listing_xml(continuation_token)
@@ -108,6 +131,9 @@ def fetch_available_datasets() -> list[DivvyDataset]:
 
         if not continuation_token:
             break
+        if continuation_token in seen_tokens:
+            raise ValueError("The Divvy source repeated a listing continuation token.")
+        seen_tokens.add(continuation_token)
 
     return sorted(datasets, key=lambda dataset: dataset.month)
 
@@ -225,10 +251,13 @@ def download_dataset_zip(dataset: DivvyDataset, staging_folder: Path) -> Path:
     staging_folder.mkdir(parents=True, exist_ok=True)
     zip_path = staging_folder / dataset.key
     partial_path = zip_path.with_suffix(".zip.part")
+    request = (
+        Request(dataset.url, headers={"If-Match": dataset.etag}) if dataset.etag else dataset.url
+    )
 
     for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
         try:
-            with urlopen(dataset.url, timeout=120) as response:
+            with urlopen(request, timeout=120) as response:
                 with partial_path.open("wb") as output_file:
                     shutil.copyfileobj(response, output_file, length=1024 * 1024)
             size = partial_path.stat().st_size
@@ -237,12 +266,7 @@ def download_dataset_zip(dataset: DivvyDataset, staging_folder: Path) -> Path:
             partial_path.replace(zip_path)
             return zip_path
         except (OSError, HTTPException) as error:
-            permanent_http_error = (
-                isinstance(error, HTTPError)
-                and error.code not in {408, 429}
-                and error.code < 500
-            )
-            if permanent_http_error or attempt == DOWNLOAD_ATTEMPTS:
+            if not _retryable_source_error(error) or attempt == DOWNLOAD_ATTEMPTS:
                 raise RuntimeError(f"Failed to download {dataset.key}: {error}") from error
         finally:
             partial_path.unlink(missing_ok=True)
@@ -292,11 +316,34 @@ def validate_downloaded_csv(csv_path: Path) -> None:
     validate_required_columns(header, csv_path)
 
 
+def _validate_csv_records(csv_path: Path) -> None:
+    """Check a newly extracted CSV has complete records before publication."""
+    try:
+        with csv_path.open(encoding="utf-8-sig", newline="") as csv_file:
+            reader = csv.reader(csv_file, strict=True)
+            column_count = len(next(reader, []))
+            has_records = False
+            for row in reader:
+                if not row:
+                    continue
+                if len(row) != column_count:
+                    raise ValueError(
+                        f"{csv_path.name} has an incomplete or malformed record "
+                        f"at CSV line {reader.line_num}."
+                    )
+                has_records = True
+    except (csv.Error, UnicodeError) as error:
+        raise ValueError(f"Could not read records in {csv_path.name}: {error}") from error
+    if not has_records:
+        raise ValueError(f"{csv_path.name} has no data records.")
+
+
 def acquire_dataset(dataset: DivvyDataset, staging_folder: Path) -> Path:
     """Download, extract, and validate one dataset into the staging folder."""
     zip_path = download_dataset_zip(dataset, staging_folder)
     csv_path = extract_dataset_csv(dataset, zip_path, staging_folder)
     validate_downloaded_csv(csv_path)
+    _validate_csv_records(csv_path)
     zip_path.unlink(missing_ok=True)
     return csv_path
 
