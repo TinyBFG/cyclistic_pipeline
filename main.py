@@ -8,6 +8,7 @@ from src.download_data import (
     acquire_missing_datasets,
     compare_local_snapshot,
     fetch_available_datasets,
+    get_month_from_raw_csv,
     recover_raw_data_snapshot,
     refresh_raw_data_snapshot,
     select_latest_datasets,
@@ -47,6 +48,16 @@ def parse_arguments(arguments: list[str] | None = None) -> argparse.Namespace:
         "--measure-performance",
         action="store_true",
         help="Report stage timings, total runtime, and sampled peak memory.",
+    )
+    parser.add_argument(
+        "--cached-snapshot",
+        type=Path,
+        help="Read the monthly CSVs in this directory without checking the Divvy source.",
+    )
+    parser.add_argument(
+        "--output-root",
+        type=Path,
+        help="Write pipeline artifacts under this directory instead of the checkout.",
     )
     return parser.parse_args(arguments)
 
@@ -139,6 +150,8 @@ def validate_processed_data(dataframe) -> None:
 def _run_pipeline(
     measure_performance: bool,
     timings: dict[str, float],
+    cached_snapshot: Path | None = None,
+    output_root: Path | None = None,
 ) -> None:
     """Run the pipeline stages and record optional stage timings."""
     stage = "starting"
@@ -147,11 +160,22 @@ def _run_pipeline(
     try:
         stage = "preparing project folders"
         with measure_stage(stage, timings, enabled=measure_performance):
-            paths = ensure_project_folders(PROJECT_ROOT)
+            paths = ensure_project_folders(output_root or PROJECT_ROOT)
 
         stage = "refreshing raw data snapshot"
+        if cached_snapshot is not None:
+            stage = "selecting cached raw data snapshot"
         with measure_stage(stage, timings, enabled=measure_performance):
-            csv_files = ensure_latest_raw_snapshot(paths)
+            if cached_snapshot is None:
+                csv_files = ensure_latest_raw_snapshot(paths)
+            else:
+                csv_files = find_csv_files(cached_snapshot)
+                months = [get_month_from_raw_csv(path) for path in csv_files]
+                if len(months) != RAW_DATASET_COUNT or None in months:
+                    raise ValueError(
+                        f"A cached snapshot must contain {RAW_DATASET_COUNT} Divvy monthly CSVs."
+                    )
+                print(f"Using cached snapshot: {', '.join(months)}")
         if not csv_files:
             raise FileNotFoundError(
                 f"No CSV files found in {paths['raw_data']}. "
@@ -212,7 +236,12 @@ def _run_pipeline(
     print(f"Charts: {paths['charts']}")
 
 
-def main(measure_performance: bool = False) -> PerformanceMetrics:
+def main(
+    measure_performance: bool = False,
+    *,
+    cached_snapshot: Path | None = None,
+    output_root: Path | None = None,
+) -> PerformanceMetrics:
     """Run the workflow and return any requested performance measurements."""
     timings: dict[str, float] = {}
     total_runtime: dict[str, float] = {}
@@ -224,7 +253,7 @@ def main(measure_performance: bool = False) -> PerformanceMetrics:
             total_runtime,
             enabled=measure_performance,
         ):
-            _run_pipeline(measure_performance, timings)
+            _run_pipeline(measure_performance, timings, cached_snapshot, output_root)
 
     sampled_peak_rss_bytes = (
         memory_monitor.peak_rss_bytes if measure_performance else None
@@ -242,4 +271,8 @@ def main(measure_performance: bool = False) -> PerformanceMetrics:
 
 if __name__ == "__main__":
     command_line_arguments = parse_arguments()
-    main(measure_performance=command_line_arguments.measure_performance)
+    main(
+        measure_performance=command_line_arguments.measure_performance,
+        cached_snapshot=command_line_arguments.cached_snapshot,
+        output_root=command_line_arguments.output_root,
+    )

@@ -109,11 +109,20 @@ chart files. The pipeline prints a concise report containing:
 Performance measurement does not replace or change the cleaned dataset, summary
 tables, or charts.
 
-For a comparable before-and-after benchmark:
+For a comparable before-and-after benchmark, hold the snapshot fixed and direct
+the outputs to a separate workspace:
+
+```powershell
+Get-ChildItem data/raw -Filter *.csv | Sort-Object Name | Get-FileHash -Algorithm SHA256
+python main.py --measure-performance --cached-snapshot data/raw --output-root data/staging/benchmark
+```
+
+The cached run skips the source check and reports its monthly inputs. Use a
+snapshot from a successful acquisition with 12 official monthly CSVs. The output
+directory can be reused across sequential repetitions.
 
 1. Use the same computer and Python environment.
-2. Confirm both runs use the same rolling 12-month window shown in the pipeline
-   output.
+2. Confirm both runs use the same CSV filenames and hashes.
 3. Record the Git commit being measured with `git rev-parse --short HEAD`.
 4. Close resource-heavy applications and keep the computer on the same power
    setting.

@@ -67,6 +67,25 @@ def test_parse_arguments_controls_performance_measurement():
     assert measured_arguments.measure_performance is True
 
 
+def test_cached_snapshot_runs_offline_in_separate_output_root(tmp_path, monkeypatch):
+    snapshot = tmp_path / "inputs"
+    snapshot.mkdir()
+    raw_file = snapshot / "202301-divvy-tripdata.csv"
+    write_trip_csv(raw_file, valid_trip_rows())
+    raw_contents = raw_file.read_bytes()
+    output_root = tmp_path / "artifacts"
+    monkeypatch.setattr(main, "RAW_DATASET_COUNT", 1)
+
+    def unexpected_acquisition():
+        pytest.fail("Cached snapshot runs must not contact the source.")
+
+    monkeypatch.setattr(main, "fetch_available_datasets", unexpected_acquisition)
+    main.main(cached_snapshot=snapshot, output_root=output_root)
+
+    assert raw_file.read_bytes() == raw_contents
+    assert (output_root / "outputs" / "tables" / "ride_activity_summary.csv").is_file()
+
+
 def mock_current_raw_snapshot(monkeypatch, months: list[str]) -> None:
     datasets = [make_dataset(month) for month in months]
 
