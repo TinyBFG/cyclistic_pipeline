@@ -1,3 +1,4 @@
+from io import BytesIO
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -216,6 +217,32 @@ def test_extract_dataset_csv_rejects_zip_without_csv(tmp_path):
 
     with pytest.raises(ValueError, match="No CSV file"):
         extract_dataset_csv(dataset, zip_path, tmp_path)
+
+
+def test_extract_dataset_csv_rejects_ambiguous_members(tmp_path):
+    dataset = make_dataset("2026-01")
+    zip_path = tmp_path / dataset.key
+    with ZipFile(zip_path, "w") as archive:
+        archive.writestr("first.csv", required_header())
+        archive.writestr("second.csv", required_header())
+
+    with pytest.raises(ValueError, match="Multiple CSV files"):
+        extract_dataset_csv(dataset, zip_path, tmp_path)
+    assert not (tmp_path / "202601-divvy-tripdata.csv").exists()
+
+
+def test_download_dataset_zip_discards_short_attempts(tmp_path, monkeypatch):
+    dataset = make_dataset("2026-01")
+    payloads = iter([b"truncated", b"x" * dataset.size])
+    monkeypatch.setattr(
+        download_data, "urlopen", lambda *args, **kwargs: BytesIO(next(payloads))
+    )
+    monkeypatch.setattr(download_data, "sleep", lambda seconds: None)
+
+    zip_path = download_data.download_dataset_zip(dataset, tmp_path)
+
+    assert zip_path.stat().st_size == dataset.size
+    assert list(tmp_path.iterdir()) == [zip_path]
 
 
 def test_validate_downloaded_csv_accepts_required_columns(tmp_path):

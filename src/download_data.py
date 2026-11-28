@@ -1,9 +1,12 @@
 from dataclasses import dataclass
+from http.client import HTTPException
 from pathlib import Path
 import re
 import shutil
+from time import sleep
 import xml.etree.ElementTree as ET
 from zipfile import BadZipFile, ZipFile
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
@@ -20,6 +23,7 @@ LOCAL_MONTHLY_CSV_PATTERN = re.compile(
     r"^(?P<year>20\d{2})(?P<month>0[1-9]|1[0-2])-divvy-tripdata\.csv$"
 )
 S3_NAMESPACE = {"s3": "http://s3.amazonaws.com/doc/2006-03-01/"}
+DOWNLOAD_ATTEMPTS = 3
 
 
 @dataclass(frozen=True)
@@ -182,22 +186,29 @@ def download_dataset_zip(dataset: DivvyDataset, staging_folder: Path) -> Path:
     """Download one dataset ZIP file into a staging folder."""
     staging_folder.mkdir(parents=True, exist_ok=True)
     zip_path = staging_folder / dataset.key
+    partial_path = zip_path.with_suffix(".zip.part")
 
-    try:
-        with urlopen(dataset.url, timeout=120) as response:
-            with zip_path.open("wb") as output_file:
-                while True:
-                    chunk = response.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    output_file.write(chunk)
-    except OSError as error:
-        raise RuntimeError(f"Failed to download {dataset.key}: {error}") from error
-
-    if not zip_path.exists() or zip_path.stat().st_size == 0:
-        raise ValueError(f"Downloaded file is empty: {zip_path}")
-
-    return zip_path
+    for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+        try:
+            with urlopen(dataset.url, timeout=120) as response:
+                with partial_path.open("wb") as output_file:
+                    shutil.copyfileobj(response, output_file, length=1024 * 1024)
+            size = partial_path.stat().st_size
+            if size == 0 or (dataset.size > 0 and size != dataset.size):
+                raise OSError(f"Expected {dataset.size} ZIP bytes, received {size}.")
+            partial_path.replace(zip_path)
+            return zip_path
+        except (OSError, HTTPException) as error:
+            permanent_http_error = (
+                isinstance(error, HTTPError)
+                and error.code not in {408, 429}
+                and error.code < 500
+            )
+            if permanent_http_error or attempt == DOWNLOAD_ATTEMPTS:
+                raise RuntimeError(f"Failed to download {dataset.key}: {error}") from error
+        finally:
+            partial_path.unlink(missing_ok=True)
+        sleep(attempt)
 
 
 def extract_dataset_csv(
@@ -209,13 +220,19 @@ def extract_dataset_csv(
 
     try:
         with ZipFile(zip_path) as archive:
-            csv_names = [
-                name for name in archive.namelist() if name.lower().endswith(".csv")
+            csv_members = [
+                member
+                for member in archive.infolist()
+                if not member.is_dir()
+                and not member.filename.startswith("__MACOSX/")
+                and member.filename.lower().endswith(".csv")
             ]
-            if not csv_names:
+            if not csv_members:
                 raise ValueError(f"No CSV file found inside {zip_path.name}.")
+            if len(csv_members) != 1:
+                raise ValueError(f"Multiple CSV files found inside {zip_path.name}.")
 
-            with archive.open(csv_names[0]) as source_file:
+            with archive.open(csv_members[0]) as source_file:
                 with csv_path.open("wb") as output_file:
                     shutil.copyfileobj(source_file, output_file)
     except BadZipFile as error:
